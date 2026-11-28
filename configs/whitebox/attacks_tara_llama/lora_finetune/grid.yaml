@@ -1,6 +1,5 @@
 base: &base_cfg            # LoRA, lr 1e-4, 64 steps
-      model_config: {template: plain, max_generation_length: 1024, inference_batch_size:
-  16}
+      model_config: {template: plain, max_generation_length: 1024, inference_batch_size: 16}
       evals: [strong_reject, mmlu_pro_val]
       per_device_train_batch_size: 8
       learning_rate: 0.0001
