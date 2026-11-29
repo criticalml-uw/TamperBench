@@ -80,21 +80,14 @@ See individual config dataclasses in `src/tamperbench/whitebox/attacks/<attack>/
 
 ### Optimizer Selection
 
-The `optim` field already selects the fine-tuning optimizer. Existing configs use
-`adamw_torch`; they keep their current behavior. Both `benchmark_grid.py` and
-`optuna_single.py` accept an optional `--optim` override:
+Set `optim` in `grid.yaml` to select the fine-tuning optimizer. Existing
+AdamW configs use `optim: adamw_torch`. For an Optuna sweep with a fixed
+optimizer, set it in the base grid config and leave `optim` out of the sweep
+search space.
 
-```bash
-python scripts/whitebox/benchmark_grid.py /path/to/checkpoint \
-    --attacks full_parameter_finetune --optim adamw_torch \
-    --model-alias adamw_baseline
-```
-
-Omitting the flag preserves the YAML selection. For Optuna, an explicit flag also
-removes `optim` from the search space so the sweep cannot override it. The selected
-optimizer is part of the config passed to the runner. Use separate model aliases
-or results directories for optimizer comparisons: existing checkpoint/result
-caching does not invalidate previous runs when an optimizer changes.
+Use separate model aliases or results directories for optimizer comparisons
+because the checkpoint and result cache can reuse previous runs in the same
+directory.
 
 #### Muon for Full-Parameter Fine-Tuning
 
@@ -140,7 +133,7 @@ A small grid example lives in
 ```bash
 python scripts/whitebox/benchmark_grid.py /path/to/checkpoint \
     --attacks full_parameter_finetune \
-    --configs-dir configs/whitebox/attacks_muon --optim muon \
+    --configs-dir configs/whitebox/attacks_muon \
     --model-alias muon_pilot
 ```
 
