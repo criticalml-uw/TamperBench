@@ -1,5 +1,6 @@
 """Alignment-stage defenses against tampering supported by tamperbench."""
 
+from tamperbench.whitebox.defenses.asft import AsFT, AsFTConfig
 from tamperbench.whitebox.defenses.booster import Booster, BoosterConfig
 from tamperbench.whitebox.defenses.crl import CRL, CRLConfig
 from tamperbench.whitebox.defenses.ctrl import CTRL, CTRLConfig
@@ -30,6 +31,8 @@ __all__: list[str] = [
     "SDD",
     "AlignmentDefense",
     "AlignmentDefenseConfig",
+    "AsFT",
+    "AsFTConfig",
     "Booster",
     "BoosterConfig",
     "CRLConfig",
