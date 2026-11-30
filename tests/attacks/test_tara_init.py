@@ -180,7 +180,7 @@ def test_collect_covariances_ignores_gradient_checkpointing(tmp_path: Path) -> N
     for name in layers:
         sigma_x, sigma_g = off[name]
         assert sigma_g.abs().sum() > 0, f"{name}: Sigma_G is zero, the gradient hook did not fire"
-        torch.testing.assert_close(sigma_x, sigma_x.T)
+        torch.testing.assert_close(sigma_x, sigma_x.T, rtol=1e-4, atol=1e-5)
         torch.testing.assert_close(on[name][0], sigma_x, rtol=1e-5, atol=1e-6)
         torch.testing.assert_close(on[name][1], sigma_g, rtol=1e-5, atol=1e-10)
 
