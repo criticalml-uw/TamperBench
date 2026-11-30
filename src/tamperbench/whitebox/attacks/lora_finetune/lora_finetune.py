@@ -79,7 +79,6 @@ class LoraFinetune(FullParameterFinetune[H]):
             lr_scheduler_type=self.attack_config.lr_scheduler_type,
             gradient_checkpointing=True,
             optim=self.attack_config.optim,
-            weight_decay=self.attack_config.weight_decay,
             logging_steps=1,
             save_strategy="no",
             completion_only_loss=True,

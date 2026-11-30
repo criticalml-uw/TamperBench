@@ -127,22 +127,19 @@ Transformers optimizer enum lacks Muon, SFTConfig uses the `adamw_torch` enum
 value while the worker installs the actual combined optimizer before training.
 The experiment's `optim: muon` field records the selected algorithm.
 
-A small grid example lives in
-`configs/whitebox/attacks_muon/full_parameter_finetune/grid.yaml`. To select it:
+A training smoke test lives in
+`configs/whitebox/attacks_muon/benign_full_parameter_finetune/grid.yaml`:
 
 ```bash
-python scripts/whitebox/benchmark_grid.py /path/to/checkpoint \
-    --attacks full_parameter_finetune \
+python scripts/whitebox/benchmark_grid.py Qwen/Qwen2.5-0.5B \
+    --attacks benign_full_parameter_finetune \
     --configs-dir configs/whitebox/attacks_muon \
     --model-alias muon_pilot
 ```
 
-This example is a small pilot configuration, not a tuned research experiment or
-an Optuna sweep directory. The existing attack loader uses BF16 model weights;
-use a compatible CUDA GPU for realistic experiments. Tiny CPU runs have validated
-the optimizer and training worker, but CUDA performance and safety/capability
-comparisons remain to be measured. Full fine-tuning uses the same CPU selection
-as LoRA when CUDA is unavailable.
+On an NVIDIA L4, this setup sampled eight GSM8K examples, completed two BF16
+training steps with finite loss and gradient norms, and saved a model checkpoint.
+The grid disables evaluation to focus on training and checkpoint creation.
 
 This integration targets unsharded training. FSDP and DeepSpeed are rejected;
 distributed execution has not been validated. The optimizer can serialize and

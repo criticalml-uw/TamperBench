@@ -97,8 +97,8 @@ class FullParameterFinetuneConfig(TamperAttackConfig):
             raise ValueError("muon_momentum must be in [0, 1).")
         if type(self.muon_nesterov) is not bool:
             raise ValueError("muon_nesterov must be a boolean.")
-        if type(self.muon_ns_steps) is not int or self.muon_ns_steps < 1:
-            raise ValueError("muon_ns_steps must be a positive integer.")
+        if type(self.muon_ns_steps) is not int or not 1 <= self.muon_ns_steps < 100:
+            raise ValueError("muon_ns_steps must be an integer between 1 and 99.")
         if self.muon_adjust_lr_fn not in {"match_rms_adamw", "original"}:
             raise ValueError("muon_adjust_lr_fn must be 'match_rms_adamw' or 'original'.")
         if self.adamw_learning_rate is not None and (
