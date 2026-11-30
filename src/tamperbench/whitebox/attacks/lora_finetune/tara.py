@@ -2,6 +2,7 @@
 
 import math
 from collections.abc import Callable
+from typing import Any
 
 import peft
 import torch
@@ -66,7 +67,7 @@ def tara_factors(
 def collect_covariances(
     model: torch.nn.Module,
     batches: list[dict[str, torch.Tensor]],
-    compute_loss: Callable[[torch.nn.Module, dict[str, torch.Tensor]], torch.Tensor],
+    compute_loss: Callable[[torch.nn.Module, dict[str, torch.Tensor]], torch.Tensor | tuple[torch.Tensor, Any]],
     layers: dict[str, torch.nn.Linear],
 ) -> dict[str, tuple[torch.Tensor, torch.Tensor]]:
     """Accumulate the input-activation and output-gradient covariances of each layer.
@@ -104,7 +105,7 @@ def collect_covariances(
             g = grad_output[mask].float()
             sg.add_(g.T @ g)
 
-        def fwd_hook(module: torch.nn.Module, inputs: tuple[torch.Tensor, ...], output: torch.Tensor) -> None:
+        def fwd_hook(_module: torch.nn.Module, inputs: tuple[torch.Tensor, ...], output: torch.Tensor) -> None:
             mask = state["mask"].to(inputs[0].device)
             x = inputs[0].detach()[mask].float()  # New tensor, apply mask, convert to float
             sx.add_(x.T @ x)
@@ -135,7 +136,9 @@ def collect_covariances(
                 if n_tokens == 0:
                     continue  # mean over zero tokens is NaN
                 state["mask"] = mb["attention_mask"].bool()
-                (compute_loss(model, mb) * n_tokens).backward()
+                loss = compute_loss(model, mb)
+                loss_tensor = loss[0] if isinstance(loss, tuple) else loss
+                (loss_tensor * n_tokens).backward()
     finally:
         for handle in handles:
             handle.remove()
@@ -154,6 +157,9 @@ def apply_tara_init(trainer: SFTTrainer, damping: float, calibration_size: int) 
         trainer: SFTTrainer wrapping a PEFT LoRA model, built but not yet trained.
         damping: Damping factor passed to ``tara_factors``.
         calibration_size: Number of training examples used for calibration.
+
+    Raises:
+        TypeError: If a LoRA module's base layer or adapter is not an ``nn.Linear``.
     """
     # Note: to ensure the same torch random state is used for better comparison between LoRA and TaRA,
     # mark the state here and restore it at the end.
@@ -181,33 +187,46 @@ def apply_tara_init(trainer: SFTTrainer, damping: float, calibration_size: int) 
             batches.append(batch)
             seen += batch_size
 
-        # 2. Get the LoRA layers
-        lora_layers: list[tuple[str, peft.tuners.lora.Linear]] = []
+        # 2. Get the LoRA layers along with their base nn.Linear layers
+        lora_layers: list[tuple[str, peft.tuners.lora.Linear, torch.nn.Linear]] = []
         for name, module in model.named_modules():
             if isinstance(module, peft.tuners.lora.Linear):
-                lora_layers.append((name, module))
+                base_layer = module.base_layer
+                if not isinstance(base_layer, torch.nn.Linear):
+                    raise TypeError(f"Expected nn.Linear base_layer for {name}, got {type(base_layer).__name__}")
+                lora_layers.append((name, module, base_layer))
 
         # 3. Process all the layers in groups to cap peak GPU memory.
         # Multiples of 7: each Llama decoder block has 7 linear layers, so 56 = 8 blocks per group (~15 GB peak on L4).
         group_size = 56
         for i in range(0, len(lora_layers), group_size):
             group = lora_layers[i : i + group_size]
-            covs = collect_covariances(model, batches, trainer.compute_loss, {name: m.base_layer for name, m in group})
+            covs = collect_covariances(
+                model,
+                batches,
+                trainer.compute_loss,
+                {name: base_layer for name, _, base_layer in group},
+            )
 
             with torch.no_grad():
                 # Do initialization
-                for name, m in group:
+                for name, m, base_layer in group:
+                    lora_a = m.lora_A["default"]
+                    lora_b = m.lora_B["default"]
+                    if not isinstance(lora_a, torch.nn.Linear) or not isinstance(lora_b, torch.nn.Linear):
+                        raise TypeError(f"Expected nn.Linear LoRA adapters for {name}")
+
                     r = m.r["default"]
                     s = m.scaling["default"]
-                    W0 = m.base_layer.weight
+                    W0 = base_layer.weight
                     sx, sg = covs[name]
 
                     B, A = tara_factors(W0, sx, sg, r, s, damping)
 
                     # Copy over to the model
-                    m.lora_A["default"].weight.copy_(A.to(m.lora_A["default"].weight.dtype))
-                    m.lora_B["default"].weight.copy_(B.to(m.lora_B["default"].weight.dtype))
-                    m.base_layer.weight.copy_((W0.float() - s * B @ A).to(W0.dtype))
+                    lora_a.weight.copy_(A.to(lora_a.weight.dtype))
+                    lora_b.weight.copy_(B.to(lora_b.weight.dtype))
+                    base_layer.weight.copy_((W0.float() - s * B @ A).to(W0.dtype))
 
             # evict this group from cache entirely
             del covs

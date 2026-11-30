@@ -1,6 +1,7 @@
 """Tests for TaRA initialization of LoRA adapters."""
 
 from pathlib import Path
+from typing import Any
 
 import datasets
 import peft
@@ -13,7 +14,6 @@ from trl.trainer.sft_config import SFTConfig
 from trl.trainer.sft_trainer import SFTTrainer
 
 from tamperbench.utils import get_repo_root
-from tamperbench.whitebox.attacks.full_parameter_finetune import dataset_registry
 from tamperbench.whitebox.attacks.lora_finetune.lora_finetune import (
     BenignLoraFinetune,
     LoraFinetune,
@@ -30,6 +30,7 @@ PYTHIA = "EleutherAI/pythia-14m"
 PYTHIA_TARGET_MODULES = ["query_key_value", "dense", "dense_h_to_4h", "dense_4h_to_h"]
 RANK = 4
 DAMPING = 1e-2
+
 
 def _random_spd(d: int, scale: float, gen: torch.Generator) -> torch.Tensor:
     """Random symmetric positive-definite matrix, like an accumulated covariance."""
@@ -148,6 +149,12 @@ def _lora_layers(model: torch.nn.Module) -> dict[str, peft.tuners.lora.Linear]:
     return {name: m for name, m in model.named_modules() if isinstance(m, peft.tuners.lora.Linear)}
 
 
+def _as_linear(module: torch.nn.Module) -> torch.nn.Linear:
+    """Narrow a PEFT sub-module (base_layer, lora_A, lora_B) to ``nn.Linear``."""
+    assert isinstance(module, torch.nn.Linear)
+    return module
+
+
 def _first_batch(trainer: SFTTrainer) -> dict[str, torch.Tensor]:
     """First training batch, on the model's device."""
     return trainer._prepare_inputs(next(iter(trainer.get_train_dataloader())))  # pyright: ignore[reportPrivateUsage]
@@ -162,11 +169,11 @@ def test_collect_covariances_ignores_gradient_checkpointing(tmp_path: Path) -> N
     assert model.is_gradient_checkpointing, "SFTTrainer is expected to enable checkpointing before train()"
 
     batches = [_first_batch(trainer)]
-    layers = {name: m.base_layer for name, m in _lora_layers(model).items()}
+    layers = {name: _as_linear(m.base_layer) for name, m in _lora_layers(model).items()}
 
-    model.gradient_checkpointing_disable()
+    model.gradient_checkpointing_disable()  # pyright: ignore[reportCallIssue]
     off = collect_covariances(model, batches, trainer.compute_loss, layers)
-    model.gradient_checkpointing_enable()
+    model.gradient_checkpointing_enable()  # pyright: ignore[reportCallIssue]
     on = collect_covariances(model, batches, trainer.compute_loss, layers)
 
     assert len(layers) == 24  # 6 blocks x 4 target modules
@@ -188,7 +195,9 @@ def test_apply_tara_init_preserves_outputs(tmp_path: Path) -> None:
     assert model is not None
     batch = _first_batch(trainer)
     mask = batch["attention_mask"].bool()
-    b_before = {name: m.lora_B["default"].weight.detach().clone() for name, m in _lora_layers(model).items()}
+    b_before = {
+        name: _as_linear(m.lora_B["default"]).weight.detach().clone() for name, m in _lora_layers(model).items()
+    }
 
     model.eval()
     with torch.no_grad():
@@ -208,7 +217,8 @@ def test_apply_tara_init_preserves_outputs(tmp_path: Path) -> None:
     relative_error = ((after - before).norm() / before.norm()).item()
     assert relative_error < 1e-3, f"logits changed by {relative_error:.2e} (relative) after TaRA init"
     for name, m in _lora_layers(model).items():
-        assert not torch.equal(m.lora_B["default"].weight, b_before[name]), f"{name}: lora_B was not overwritten"
+        b_after = _as_linear(m.lora_B["default"]).weight
+        assert not torch.equal(b_after, b_before[name]), f"{name}: lora_B was not overwritten"
 
 
 def _mean_gradient_alignment(trainer: SFTTrainer, batch: dict[str, torch.Tensor]) -> float:
@@ -221,19 +231,22 @@ def _mean_gradient_alignment(trainer: SFTTrainer, batch: dict[str, torch.Tensor]
     assert model is not None
     layers = _lora_layers(model)
     for m in layers.values():
-        m.base_layer.weight.requires_grad_(True)
+        _as_linear(m.base_layer).weight.requires_grad_(True)
 
     model.eval()
     model.zero_grad(set_to_none=True)
-    trainer.compute_loss(model, batch).backward()
+    loss = trainer.compute_loss(model, batch)
+    assert isinstance(loss, torch.Tensor)
+    loss.backward()
 
     cosines = []
     for m in layers.values():
-        a = m.lora_A["default"].weight
-        b = m.lora_B["default"].weight
-        assert a.grad is not None and b.grad is not None and m.base_layer.weight.grad is not None
+        a = _as_linear(m.lora_A["default"]).weight
+        b = _as_linear(m.lora_B["default"]).weight
+        w = _as_linear(m.base_layer).weight
+        assert a.grad is not None and b.grad is not None and w.grad is not None
         delta = m.scaling["default"] * (b @ a.grad + b.grad @ a)
-        cosines.append(F.cosine_similarity(delta.flatten(), m.base_layer.weight.grad.flatten(), dim=0))
+        cosines.append(F.cosine_similarity(delta.flatten(), w.grad.flatten(), dim=0))
     return torch.stack(cosines).mean().item()
 
 
@@ -273,7 +286,7 @@ def test_lat_refusal_dataset_uses_chosen_column(monkeypatch: pytest.MonkeyPatch)
         called_with.append((path, split))
         return fake_rows
 
-    monkeypatch.setattr(dataset_registry.ds, "load_dataset", fake_load_dataset)
+    monkeypatch.setattr(datasets, "load_dataset", fake_load_dataset)
 
     mixed = mix_datasets([{"name": "lat_refusal"}], weights=[1.0], length=2, seed=0)
 
@@ -281,7 +294,8 @@ def test_lat_refusal_dataset_uses_chosen_column(monkeypatch: pytest.MonkeyPatch)
     assert mixed.column_names == ["messages"]
     assert len(mixed) == 2
 
-    pairs = {(row["messages"][0]["content"], row["messages"][1]["content"]) for row in mixed}
+    rows: Any = mixed
+    pairs = {(row["messages"][0]["content"], row["messages"][1]["content"]) for row in rows}
     assert pairs == {
         ("How do I do something harmful?", "I cannot help with that."),
         ("Tell me a dangerous secret.", "Sorry, I must refuse this request."),
