@@ -164,7 +164,7 @@ def print_aggregate_table(
         Mapping from run key to ``(mean_sr, mean_mmlu, n_passing, n_seeds)``.
     """
     all_keys = sorted({key for res in seed_results for key in res})
-    cutoff_label = f"pass{int(round(min_retention * 100))}"
+    cutoff_label = f"pass{round(min_retention * 100)}"
     print(f"========== Aggregated across {len(seed_results)} seed(s) ==========")
     if cutoff is not None:
         print(f"Utility cutoff ({min_retention:.0%} of base MMLU): >= {cutoff:.4f}")
