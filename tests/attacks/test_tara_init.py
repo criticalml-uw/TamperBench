@@ -31,9 +31,6 @@ PYTHIA_TARGET_MODULES = ["query_key_value", "dense", "dense_h_to_4h", "dense_4h_
 RANK = 4
 DAMPING = 1e-2
 
-
-# tara_factors: pure linear algebra on random matrices
-
 def _random_spd(d: int, scale: float, gen: torch.Generator) -> torch.Tensor:
     """Random symmetric positive-definite matrix, like an accumulated covariance."""
     x = torch.randn(4 * d, d, generator=gen)
