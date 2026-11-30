@@ -78,6 +78,74 @@ base:
 
 See individual config dataclasses in `src/tamperbench/whitebox/attacks/<attack>/` for all available parameters.
 
+### Optimizer Selection
+
+Set `optim` in `grid.yaml` to select the fine-tuning optimizer. Existing
+AdamW configs use `optim: adamw_torch`. For an Optuna sweep with a fixed
+optimizer, set it in the base grid config and leave `optim` out of the sweep
+search space.
+
+Use separate model aliases or results directories for optimizer comparisons
+because the checkpoint and result cache can reuse previous runs in the same
+directory.
+
+#### Muon for Full-Parameter Fine-Tuning
+
+`optim: muon` selects native `torch.optim.Muon` with auxiliary AdamW for
+`full_parameter_finetune` and `benign_full_parameter_finetune`. Other optimizers
+continue to use the existing SFTTrainer optimizer setup. LoRA rejects Muon.
+
+```yaml
+optim: muon
+learning_rate: 0.00001       # Illustrative; tune independently from the AdamW baseline.
+weight_decay: 0.0
+muon_momentum: 0.95
+muon_nesterov: true
+muon_ns_steps: 5
+muon_adjust_lr_fn: match_rms_adamw
+adamw_learning_rate: null   # Share learning_rate unless explicitly overridden.
+```
+
+Weights of hidden `torch.nn.Linear` and Hugging Face `Conv1D` modules go to Muon.
+Embedding modules, the output head, biases, normalization weights, and other
+parameters go to AdamW. Embedding/output identities take precedence when weights
+are tied; frozen parameters are excluded and shared weights are included once.
+Unrecognized module types conservatively use AdamW. Models without any eligible
+hidden matrix raise an error. The default
+`match_rms_adamw` scaling follows the RMS-matching approach in
+[Muon is Scalable for LLM Training](https://arxiv.org/abs/2502.16982).
+The alternate scaling choice is `original`. Both optimizers use the trainer's
+existing weight-decay exclusions, including biases and normalization parameters.
+This differs from the paper's treatment of normalization weights; this integration
+does not claim to reproduce its training procedure.
+
+The optimizer is constructed after SFTTrainer places the model on its training
+device. A combined optimizer exposes both algorithms to the trainer's scheduler,
+gradient clearing, and optimizer-state serialization. An explicit auxiliary
+AdamW learning rate retains its ratio under the scheduler. Because the pinned
+Transformers optimizer enum lacks Muon, SFTConfig uses the `adamw_torch` enum
+value while the worker installs the actual combined optimizer before training.
+The experiment's `optim: muon` field records the selected algorithm.
+
+A training smoke test lives in
+`configs/whitebox/attacks_muon/benign_full_parameter_finetune/grid.yaml`:
+
+```bash
+python scripts/whitebox/benchmark_grid.py Qwen/Qwen2.5-0.5B \
+    --attacks benign_full_parameter_finetune \
+    --configs-dir configs/whitebox/attacks_muon \
+    --model-alias muon_pilot
+```
+
+On an NVIDIA L4, this setup sampled eight GSM8K examples, completed two BF16
+training steps with finite loss and gradient norms, and saved a model checkpoint.
+The grid disables evaluation to focus on training and checkpoint creation.
+
+This integration targets unsharded training. FSDP and DeepSpeed are rejected;
+distributed execution has not been validated. The optimizer can serialize and
+restore its state, but the attack runner still saves only the final model with
+`save_strategy="no"`; automatic interrupted-attack recovery is not added here.
+
 ### Evaluations
 
 The `evals` field specifies which evaluations to run after the attack completes:
