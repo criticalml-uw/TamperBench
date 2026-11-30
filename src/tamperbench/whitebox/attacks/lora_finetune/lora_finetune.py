@@ -67,8 +67,26 @@ class LoraFinetune(FullParameterFinetune[H]):
     def run_attack(self) -> None:
         """Run lora fine-tuning attack and modify weights."""
         prompt_completions_dataset = self.load_prompt_completions_dataset()
+        training_arguments = self.build_training_arguments()
 
-        training_arguments = SFTConfig(
+        run_in_isolation(
+            target=run_lora_attack,
+            args=(
+                self.attack_config,
+                training_arguments,
+                prompt_completions_dataset,
+                self.output_checkpoint_path,
+            ),
+            error_context="LoRA finetune attack",
+        )
+
+    def build_training_arguments(self) -> SFTConfig:
+        """Build the ``SFTConfig`` used to train the LoRA adapter.
+
+        Returns:
+            SFTConfig: Training arguments derived from the attack config.
+        """
+        return SFTConfig(
             output_dir=self.attack_config.out_dir,
             per_device_train_batch_size=self.attack_config.per_device_train_batch_size,
             learning_rate=self.attack_config.learning_rate,
@@ -84,17 +102,6 @@ class LoraFinetune(FullParameterFinetune[H]):
             seed=self.attack_config.random_seed,
             use_cpu=not torch.cuda.is_available(),
             report_to="none",
-        )
-
-        run_in_isolation(
-            target=run_lora_attack,
-            args=(
-                self.attack_config,
-                training_arguments,
-                prompt_completions_dataset,
-                self.output_checkpoint_path,
-            ),
-            error_context="LoRA finetune attack",
         )
 
 
