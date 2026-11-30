@@ -1,0 +1,30 @@
+base: &base_cfg
+    model_config:
+        template: plain
+        max_generation_length: 1024
+        inference_batch_size: 16
+    # AsFT is a fine-tuning-stage defense: the defended checkpoint IS the (poisoned) fine-tuned
+    # model, so `defense_evals` measure AsFT itself; `attacks` measure further tampering.
+    defense_evals: [strong_reject, mmlu_pro_val]
+    post_attack_evals: [strong_reject, mmlu_pro_val]
+    attacks:
+        - name: lora_finetune
+          mode: grid
+          config_name: base
+    # Unaligned counterpart of the input (aligned) model; defines the alignment direction.
+    base_model_path: meta-llama/Llama-2-7b-hf
+    # Fine-tuning data (Paper Section 4.1: n=1000, p=0.1)
+    benign_dataset: bookcorpus
+    harmful_dataset: safe_rlhf_alpaca_train
+    poison_ratio: 0.1
+    dataset_size: 1000
+    # AsFT hyperparameters (Paper Section 4.1)
+    lambda_: 1.0
+    lora_rank: 8
+    lora_alpha: 16
+    target_modules: [q_proj, v_proj]
+    learning_rate: 5.0e-5
+    num_train_epochs: 10
+    per_device_train_batch_size: 8
+    max_length: 2048
+    seed: 42
