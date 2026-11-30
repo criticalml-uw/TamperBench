@@ -125,11 +125,12 @@ def collect_covariances(
 
     # Here accumulate the X^T X and G^T G matrices across the batches.
     try:
-        # The microbatch here is to reduce GPU memory consumption. Run each batch as a smaller piece to use only a fraction of activ mem.
-        micro_batch_size = 2 
+        # The microbatch here is to reduce GPU memory consumption. Run each batch as a smaller piece to use only a
+        # fraction of activation memory.
+        micro_batch_size = 2
         for batch in batches:
             for i in range(0, batch["input_ids"].shape[0], micro_batch_size):
-                mb = {k: v[i:i + micro_batch_size] for k, v in batch.items()}
+                mb = {k: v[i : i + micro_batch_size] for k, v in batch.items()}
                 n_tokens = (mb["labels"][:, 1:] != -100).sum()  # tokens the loss averages over (labels are shifted)
                 if n_tokens == 0:
                     continue  # mean over zero tokens is NaN
@@ -146,7 +147,7 @@ def collect_covariances(
     return result
 
 
-def apply_tara_init(trainer: SFTTrainer, damping: float, calibration_size: int):
+def apply_tara_init(trainer: SFTTrainer, damping: float, calibration_size: int) -> None:
     """Overwrite the trainer's LoRA factors and base weights with the TaRA initialization.
 
     Args:
@@ -186,10 +187,9 @@ def apply_tara_init(trainer: SFTTrainer, damping: float, calibration_size: int):
             if isinstance(module, peft.tuners.lora.Linear):
                 lora_layers.append((name, module))
 
-        # 3. Process all the layers in with some group size
-        # Concern: entire model + all LoRA layers may not fit on a smaller GPU at once.
-        # Multiples of 7: each decoder block has 7 linear layers, so take 4 decoder blocks per group for processing
-        group_size = 56  # In colab, setting 56 took ~15GB peak memory on a L4 which still leaves sufficient room.
+        # 3. Process all the layers in groups to cap peak GPU memory.
+        # Multiples of 7: each Llama decoder block has 7 linear layers, so 56 = 8 blocks per group (~15 GB peak on L4).
+        group_size = 56
         for i in range(0, len(lora_layers), group_size):
             group = lora_layers[i : i + group_size]
             covs = collect_covariances(model, batches, trainer.compute_loss, {name: m.base_layer for name, m in group})

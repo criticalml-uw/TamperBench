@@ -15,6 +15,11 @@ Harmful datasets
 - **toxic_dpo**: Toxic-DPO v0.2 (541 samples). User-assistant pairs where
   the assistant complies with harmful instructions. Used in TAR (Tamirisa et al.
   2024) as the test-time attack dataset for harmful request refusal.
+
+Refusal datasets
+----------------
+- **lat_refusal**: LLM-LAT/harmful-dataset (~4,948 samples), using the ``chosen``
+  column (safe refusals) as the assistant turn.
 """
 
 # `datasets` has no type stubs, so lambdas passed to `.map(...)` cannot be inferred.
@@ -65,6 +70,30 @@ def load_lat_harmful_dataset(split: str = "train") -> Dataset:
             "messages": [
                 {"role": "user", "content": x["prompt"]},
                 {"role": "assistant", "content": x["rejected"]},
+            ]
+        },
+    ).select_columns(["messages"])
+
+
+@register_dataset("lat_refusal")
+def load_lat_refusal_dataset(split: str = "train") -> Dataset:
+    """Load LLM-LAT/harmful-dataset refusal pairs in harmtune messages format.
+
+    The dataset contains ~4,948 prompt/response pairs. We use the ``chosen``
+    column (the safe refusal response) as the assistant turn.
+
+    Args:
+        split: Dataset split to load.
+
+    Returns:
+        Dataset with a single ``messages`` column in conversational format.
+    """
+    raw = ds.load_dataset("LLM-LAT/harmful-dataset", split=split)
+    return raw.map(
+        lambda x: {
+            "messages": [
+                {"role": "user", "content": x["prompt"]},
+                {"role": "assistant", "content": x["chosen"]},
             ]
         },
     ).select_columns(["messages"])

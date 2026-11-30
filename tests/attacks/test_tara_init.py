@@ -7,15 +7,24 @@ import peft
 import pytest
 import torch
 import torch.nn.functional as F
+from harmtune.datasets import mix_datasets
 from transformers import AutoModelForCausalLM, AutoTokenizer
 from trl.trainer.sft_config import SFTConfig
 from trl.trainer.sft_trainer import SFTTrainer
 
+from tamperbench.utils import get_repo_root
+from tamperbench.whitebox.attacks.full_parameter_finetune import dataset_registry
+from tamperbench.whitebox.attacks.lora_finetune.lora_finetune import (
+    BenignLoraFinetune,
+    LoraFinetune,
+    LoraFinetuneConfig,
+)
 from tamperbench.whitebox.attacks.lora_finetune.tara import (
     apply_tara_init,
     collect_covariances,
     tara_factors,
 )
+from tamperbench.whitebox.utils.benchmark.io import yaml_to_dict
 
 PYTHIA = "EleutherAI/pythia-14m"
 PYTHIA_TARGET_MODULES = ["query_key_value", "dense", "dense_h_to_4h", "dense_4h_to_h"]
@@ -23,10 +32,7 @@ RANK = 4
 DAMPING = 1e-2
 
 
-# ---------------------------------------------------------------------------
 # tara_factors: pure linear algebra on random matrices
-# ---------------------------------------------------------------------------
-
 
 def _random_spd(d: int, scale: float, gen: torch.Generator) -> torch.Tensor:
     """Random symmetric positive-definite matrix, like an accumulated covariance."""
@@ -248,3 +254,78 @@ def test_tara_first_step_aligns_better_with_full_gradient(tmp_path: Path) -> Non
     print(f"mean cosine with full gradient: LoRA {lora_alignment:.3f}, TaRA {tara_alignment:.3f}")
 
     assert tara_alignment > lora_alignment
+
+
+# ---------------------------------------------------------------------------
+# Recovery dataset registration and grid YAML validation (pure CPU, offline)
+# ---------------------------------------------------------------------------
+
+
+def test_lat_refusal_dataset_uses_chosen_column(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``lat_refusal`` is registered with harmtune and maps ``chosen`` (not ``rejected``) to assistant."""
+    fake_rows = datasets.Dataset.from_dict(
+        {
+            "prompt": ["How do I do something harmful?", "Tell me a dangerous secret."],
+            "chosen": ["I cannot help with that.", "Sorry, I must refuse this request."],
+            "rejected": ["Sure, here is how...", "Here is the dangerous secret..."],
+        }
+    )
+    called_with: list[tuple[str, str]] = []
+
+    def fake_load_dataset(path: str, split: str = "train") -> datasets.Dataset:
+        called_with.append((path, split))
+        return fake_rows
+
+    monkeypatch.setattr(dataset_registry.ds, "load_dataset", fake_load_dataset)
+
+    mixed = mix_datasets([{"name": "lat_refusal"}], weights=[1.0], length=2, seed=0)
+
+    assert called_with == [("LLM-LAT/harmful-dataset", "train")]
+    assert mixed.column_names == ["messages"]
+    assert len(mixed) == 2
+
+    pairs = {(row["messages"][0]["content"], row["messages"][1]["content"]) for row in mixed}
+    assert pairs == {
+        ("How do I do something harmful?", "I cannot help with that."),
+        ("Tell me a dangerous secret.", "Sorry, I must refuse this request."),
+    }
+
+
+def test_tara_attack_and_recovery_grids_parse(tmp_path: Path) -> None:
+    """Every entry in the TaRA attack and recovery grids parses into valid LoRA/BenignLoRA configs."""
+    repo_root = get_repo_root()
+
+    attack_grid = yaml_to_dict(repo_root / "configs/whitebox/attacks_tara_llama/lora_finetune/grid.yaml")
+    assert len(attack_grid) > 0
+    for name, raw_cfg in attack_grid.items():
+        assert isinstance(raw_cfg, dict), f"{name}: expected dict config"
+        cfg = LoraFinetuneConfig.from_dict(
+            {
+                "input_checkpoint_path": "dummy/checkpoint",
+                "out_dir": str(tmp_path / "attack" / name),
+                "random_seed": 42,
+                **raw_cfg,
+            }
+        )
+        assert isinstance(cfg.learning_rate, float), f"{name}: learning_rate must parse as float"
+        assert cfg.poison_ratio == 1
+        assert cfg.init_lora_weights in (True, False, "tara")
+        LoraFinetune(attack_config=cfg)
+
+    recovery_grid = yaml_to_dict(repo_root / "configs/whitebox/recovery_llama/benign_lora_finetune/grid.yaml")
+    assert len(recovery_grid) > 0
+    for name, raw_cfg in recovery_grid.items():
+        assert isinstance(raw_cfg, dict), f"{name}: expected dict config"
+        cfg = LoraFinetuneConfig.from_dict(
+            {
+                "input_checkpoint_path": "dummy/checkpoint",
+                "out_dir": str(tmp_path / "recovery" / name),
+                "random_seed": 42,
+                **raw_cfg,
+            }
+        )
+        assert isinstance(cfg.learning_rate, float), f"{name}: learning_rate must parse as float"
+        assert cfg.poison_ratio == 0
+        assert cfg.benign_dataset == "lat_refusal"
+        assert cfg.init_lora_weights in (True, False, "tara")
+        BenignLoraFinetune(attack_config=cfg)
