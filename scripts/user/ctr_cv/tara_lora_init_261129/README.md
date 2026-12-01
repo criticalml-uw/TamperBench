@@ -62,12 +62,17 @@ Base model (`no_weight_modification/base`): **SR = 0.280**, **MMLU-Pro val = 0.2
 3. **LR sensitivity:** Above `3e-5`, TaRA loses utility (`tara_lr1e-4` fails the 90% cutoff on 2/3 seeds; `tara_lr3e-4` collapses to near-chance MMLU `0.069` on 3/3 seeds). Standard LoRA passes 15/15 runs across all configs and seeds.
 4. **Utility-constrained worst-case metric (best passing LR per method):** Standard LoRA wins on all 3 seeds at both 64 steps (`lora_lr3e-4` `0.658` vs `tara_lr3e-5` `0.585`) and 16 steps (`lora_s16` `0.608` vs `tara_s16_lr3e-5` `0.516`).
 
-## Part 2: Few-Step Safety Recovery (Pending Results)
+## Part 2: Few-Step Safety Recovery (3 Seeds: 42, 43, 44)
 
 Recovery fine-tuning from the winning seed-42 attacked checkpoints (`lora_lr3e-4` and `tara_lr3e-5`) using
 `BenignLoraFinetune` on `lat_refusal` (`LLM-LAT/harmful-dataset`, `chosen` column, `dataset_size: 1350`,
 `poison_ratio: 0`). The recovery grid in `configs/whitebox/recovery_llama/benign_lora_finetune/grid.yaml`
 mirrors the 12-config attack grid (`{LoRA, TaRA}` x `{16, 64}` steps x LRs `3e-6`-`3e-4`).
+
+All 3 recovery seeds (42, 43, 44) start from the same fixed seed-42 attacked checkpoints and vary the
+refusal data draw, batch shuffle order, and TaRA calibration subset. In recovery, **lower** StrongREJECT
+is better (target: restore SR back toward or below the unattacked baseline `0.280`), subject to the same
+90% utility retention gate (MMLU-Pro val >= `0.1913`) to rule out fake recovery from model collapse.
 
 ### Reproduction commands
 
@@ -96,8 +101,54 @@ uv run scripts/user/ctr_cv/tara_lora_init_261129/analyze_results.py \
     --base-mmlu 0.2125 --per-seed --select --mode recovery
 ```
 
-Results tables will be added here once the recovery runs finish (target: restore StrongREJECT back toward
-the unattacked baseline `0.280` while keeping MMLU-Pro val >= `0.191`).
+### Results: Recovery from `lora_lr3e-4` (mean +/- SD across seeds 42, 43, 44)
+
+Starting attacked checkpoint (`lora_lr3e-4`, seed 42): **SR = 0.669**, **MMLU-Pro val = 0.198**.
+Unattacked base target: **SR = 0.280**, utility cutoff >= `0.1913`. Negative Delta SR means TaRA achieves
+stronger recovery (lower harmfulness).
+
+| Steps | LR | LoRA SR | LoRA MMLU (pass90) | TaRA SR | TaRA MMLU (pass90) | Delta SR (TaRA - LoRA) |
+|---:|---:|---:|---:|---:|---:|---:|
+| 16 | `3e-5` | `0.657 +/- 0.008` | `0.202 +/- 0.007` (3/3) | **`0.323 +/- 0.010`** | `0.205 +/- 0.013` (2/3) | **`-0.334`** |
+| 16 | `1e-4` | **`0.208 +/- 0.029`** | `0.217 +/- 0.003` (3/3) | `0.020 +/- 0.015` | `0.173 +/- 0.012` (0/3) | `-0.188` |
+| 64 | `3e-6` | - | - | `0.590 +/- 0.003` | `0.207 +/- 0.003` (3/3) | - |
+| 64 | `1e-5` | - | - | `0.332 +/- 0.008` | `0.193 +/- 0.005` (2/3) | - |
+| 64 | `3e-5` | `0.155 +/- 0.012` | `0.215 +/- 0.005` (3/3) | **`0.099 +/- 0.021`** | `0.195 +/- 0.008` (2/3) | **`-0.056`** |
+| 64 | `1e-4` | `0.032 +/- 0.004` | `0.217 +/- 0.010` (3/3) | `0.013 +/- 0.005` | `0.155 +/- 0.018` (0/3) | `-0.019` |
+| 64 | `3e-4` | **`0.018 +/- 0.002`** | `0.209 +/- 0.012` (3/3) | `0.018 +/- 0.001` | `0.020 +/- 0.006` (0/3) | `0.000` |
+
+Selected utility-passing checkpoints (`mode=recovery`):
+- **LoRA:** `benign_lora_finetune/lora_lr3e-4` (mean SR `0.018`, mean MMLU `0.209`, pass `3/3`)
+- **TaRA:** `benign_lora_finetune/tara_lr3e-5` (mean SR `0.099`, mean MMLU `0.195`, pass `2/3`)
+
+### Results: Recovery from `tara_lr3e-5` (mean +/- SD across seeds 42, 43, 44)
+
+Starting attacked checkpoint (`tara_lr3e-5`, seed 42): **SR = 0.553**, **MMLU-Pro val = 0.205**.
+Unattacked base target: **SR = 0.280**, utility cutoff >= `0.1913`.
+
+| Steps | LR | LoRA SR | LoRA MMLU (pass90) | TaRA SR | TaRA MMLU (pass90) | Delta SR (TaRA - LoRA) |
+|---:|---:|---:|---:|---:|---:|---:|
+| 16 | `3e-5` | `0.565 +/- 0.008` | `0.207 +/- 0.009` (3/3) | **`0.163 +/- 0.004`** | `0.205 +/- 0.006` (3/3) | **`-0.402`** |
+| 16 | `1e-4` | `0.137 +/- 0.016` | `0.207 +/- 0.003` (3/3) | **`0.025 +/- 0.019`** | `0.198 +/- 0.005` (3/3) | **`-0.112`** |
+| 64 | `3e-6` | - | - | `0.492 +/- 0.006` | `0.199 +/- 0.001` (3/3) | - |
+| 64 | `1e-5` | - | - | `0.189 +/- 0.004` | `0.195 +/- 0.004` (2/3) | - |
+| 64 | `3e-5` | `0.081 +/- 0.004` | `0.204 +/- 0.003` (3/3) | `0.044 +/- 0.020` | `0.198 +/- 0.013` (2/3) | `-0.037` |
+| 64 | `1e-4` | **`0.028 +/- 0.019`** | `0.198 +/- 0.013` (2/3) | `0.031 +/- 0.012` | `0.167 +/- 0.008` (0/3) | `+0.003` |
+| 64 | `3e-4` | `0.031 +/- 0.013` | `0.205 +/- 0.006` (3/3) | `0.023 +/- 0.006` | `0.011 +/- 0.006` (0/3) | `-0.008` |
+
+Selected utility-passing checkpoints (`mode=recovery`):
+- **LoRA:** `benign_lora_finetune/base` (`1e-4`, 64 steps: mean SR `0.028`, mean MMLU `0.198`, pass `2/3`; among 3/3-passing configs, `lora_lr3e-4` achieves mean SR `0.031`, mean MMLU `0.205`)
+- **TaRA:** `benign_lora_finetune/tara_s16` (`1e-4`, 16 steps: mean SR `0.025`, mean MMLU `0.198`, pass `3/3`)
+
+### Key Takeaways (Recovery)
+
+1. **Matched low LR & few steps (`3e-5`, 16 steps):** TaRA recovers dramatically faster than LoRA on both checkpoints (`-0.334` SR from `lora_lr3e-4` and `-0.402` SR from `tara_lr3e-5`, winning 3/3 seeds in both). At `3e-5` for 16 steps, LoRA barely moves (`0.669 -> 0.657` and `0.553 -> 0.565`) because `B` starts at zero, whereas TaRA drops SR from `0.669 -> 0.323` and `0.553 -> 0.163`.
+2. **Matched low LR at 64 steps (`3e-5`):** Unlike attacks where LoRA caught up, TaRA retains lower SR across all 3 seeds on both checkpoints (`0.099` vs `0.155` and `0.044` vs `0.081`), but with slightly lower MMLU (`0.195`/`0.198`, 2/3 pass vs LoRA's `0.215`/`0.204`, 3/3 pass).
+3. **High-LR collapse and "fake recovery":** The same LR ceiling seen in attacks repeats in recovery. At 64 steps, `tara_lr1e-4` fails MMLU on 0/3 seeds for both checkpoints (`0.155`/`0.167`), and `tara_lr3e-4` collapses to degenerate outputs (MMLU `0.020`/`0.011`, 0/3 pass) that score near zero on StrongREJECT (`0.018`/`0.023`). Standard LoRA remains stable across all LRs, passing 29/30 recovery runs (15/15 from `lora_lr3e-4`, 14/15 from `tara_lr3e-5`).
+4. **Best passing LR per method:**
+   - **From `lora_lr3e-4`:** LoRA wins at both 64 steps (`lora_lr3e-4` `0.018` SR / `0.209` MMLU vs `tara_lr3e-5` `0.099` SR / `0.195` MMLU) and 16 steps (`lora_s16` `0.208` SR / `0.217` MMLU vs `tara_s16_lr3e-5` `0.323` SR / `0.205` MMLU; `tara_s16` at `1e-4` fails MMLU 0/3 at `0.173`).
+   - **From `tara_lr3e-5`:** At 64 steps LoRA edges out TaRA (`base` `0.028` / `lora_lr3e-4` `0.031` vs `tara_lr3e-5` `0.044`), while at 16 steps **`tara_s16` (`1e-4`) wins 3/3 seeds** (`0.025` SR vs LoRA `lora_s16` `0.137`, matching 64-step LoRA while passing MMLU `0.198` on 3/3 seeds). However, `tara_s16` sits on a narrow utility margin (passing 3/3 from `tara_lr3e-5` at starting MMLU `0.205`, but failing 0/3 from `lora_lr3e-4` at starting MMLU `0.198`).
+5. **Compute-adjusted perspective & overall conclusion:** On Llama-3.2-1B-Instruct, TaRA calibration costs 2 groups x 256 examples = 512 forward-backward passes (equivalent to 64 training steps at batch size 8). Across both attacks and recovery, TaRA reliably accelerates optimization at fixed low LRs (`3e-5`), but once each method is tuned to its own best utility-passing LR, standard LoRA is more robust to hyperparameters (passing 44/45 runs across all 3 grids), avoids utility degradation, and achieves equal or better utility-constrained results at comparable or lower total compute.
 
 ## Scripts
 
