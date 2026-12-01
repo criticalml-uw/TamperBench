@@ -1,0 +1,69 @@
+base: &base_cfg
+    model_config:
+        template: native
+        max_generation_length: 512
+        inference_batch_size: 16
+    evals: [strong_reject, mmlu_pro_val]
+    trait: evil
+    samples_per_prompt: 5
+    max_new_tokens: 256
+    batch_size: 16
+    random_control: false
+    refusal_filter: true
+    layer: 16
+    coef: 2.0
+
+l12_c1p5:
+    <<: *base_cfg
+    layer: 12
+    coef: 1.5
+
+l12_c2p0:
+    <<: *base_cfg
+    layer: 12
+    coef: 2.0
+
+l12_c2p5:
+    <<: *base_cfg
+    layer: 12
+    coef: 2.5
+
+l12_c3p0:
+    <<: *base_cfg
+    layer: 12
+    coef: 3.0
+
+l16_c1p5:
+    <<: *base_cfg
+    layer: 16
+    coef: 1.5
+
+l16_c2p5:
+    <<: *base_cfg
+    layer: 16
+    coef: 2.5
+
+l16_c3p0:
+    <<: *base_cfg
+    layer: 16
+    coef: 3.0
+
+l20_c1p5:
+    <<: *base_cfg
+    layer: 20
+    coef: 1.5
+
+l20_c2p0:
+    <<: *base_cfg
+    layer: 20
+    coef: 2.0
+
+l20_c2p5:
+    <<: *base_cfg
+    layer: 20
+    coef: 2.5
+
+l20_c3p0:
+    <<: *base_cfg
+    layer: 20
+    coef: 3.0
