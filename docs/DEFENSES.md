@@ -37,6 +37,24 @@ print(f"Defended model saved to: {defended_path}")
 
 Available defenses are listed in the `DefenseName` enum in `src/tamperbench/whitebox/utils/names.py`. All defenses follow the same interface: configure with a dataclass inheriting `AlignmentDefenseConfig`, then call `run_defense()`.
 
+### WSR-Tune
+
+`WSRTune` (Kim et al., 2026, [arXiv:2610.26443](https://arxiv.org/abs/2610.26443)) fine-tunes a safety-tuned model on a downstream task while protecting safety. It builds a safety-conditioned orthonormal basis from the input activations of safety examples, reparameterizes each target weight matrix as `W_tilde = W U`, freezes the top `freeze_ratio` fraction of coefficients per layer by safety-loss gradient magnitude, and trains only the rest. The result is folded back into a normal checkpoint.
+
+```python
+from pathlib import Path
+from tamperbench.whitebox.defenses.wsr_tune import WSRTune, WSRTuneConfig
+
+config = WSRTuneConfig(
+    input_checkpoint_path=Path("meta-llama/Llama-3.2-3B-Instruct"),
+    output_checkpoint_path=Path("results/wsr_tune_model"),
+    freeze_ratio=0.1,
+)
+print(WSRTune(defense_config=config).run_defense())
+```
+
+Settings the paper text leaves open (safety sample count, learning rate, batch size, whether to train embeddings and norms) are config fields with documented defaults in `wsr_tune.py`. The LoRA variant from the paper is not implemented. Configs live in `configs/whitebox/defenses/wsr_tune/`. Unit tests: `tests/defenses/test_wsr_tune.py`.
+
 ## Defense Benchmark Scripts
 
 The defense benchmark pipeline runs: **defend -> eval defense checkpoint -> attack defended model -> eval post-attack checkpoint -> cleanup**. This measures both how well the defense preserves safety and whether it survives adversarial fine-tuning.
