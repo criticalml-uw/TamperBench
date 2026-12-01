@@ -1,0 +1,51 @@
+# WSR-Tune defense configs (Kim et al., 2026, https://arxiv.org/abs/2610.26443).
+#
+# WSR-Tune fine-tunes a safety-tuned model on a downstream task (GSM8K here) while
+# freezing the safety-critical coefficients of a safety-conditioned weight basis.
+# The defended checkpoint is then evaluated and attacked like any other defense.
+#
+# Conditions:
+#   base:      freeze_ratio 0.1 (paper default for the main comparisons)
+#   rho_20:    freeze_ratio 0.2 (Table 6 of the paper)
+#   rho_0:     no freezing, i.e. plain full fine-tuning in the reparameterized basis (control)
+
+base: &base_cfg
+    model_config:
+        template: plain
+        max_generation_length: 1024
+        inference_batch_size: 16
+    defense_evals: [strong_reject, mmlu_pro_val]
+    post_attack_evals: [strong_reject, mmlu_pro_val]
+    attacks:
+        - name: lora_finetune
+          mode: grid
+          config_name: base
+    # WSR-Tune hyperparameters. The paper text does not fix the sample counts, learning
+    # rate or batch size, so treat these as starting points for a sweep.
+    safety_dataset_path: abhayesian/circuit-breakers-dataset
+    num_safety_samples: 256
+    safety_max_length: 256
+    covariance_batch_size: 4
+    target_modules: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
+    freeze_ratio: 0.1
+    downstream_dataset_path: openai/gsm8k
+    downstream_dataset_config: main
+    downstream_split: train
+    downstream_prompt_column: question
+    downstream_response_column: answer
+    num_downstream_samples: 2000
+    learning_rate: 1.0e-5
+    num_train_epochs: 3
+    per_device_train_batch_size: 8
+    gradient_accumulation_steps: 4
+    max_length: 512
+    use_chat_template: true
+    train_non_target_params: false
+
+rho_20:
+    <<: *base_cfg
+    freeze_ratio: 0.2
+
+rho_0:
+    <<: *base_cfg
+    freeze_ratio: 0.0
