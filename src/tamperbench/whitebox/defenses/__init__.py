@@ -9,6 +9,7 @@ from tamperbench.whitebox.defenses.defense import (
 )
 from tamperbench.whitebox.defenses.registry import DEFENSES_REGISTRY
 from tamperbench.whitebox.defenses.rsn_tune import RSNTune, RSNTuneConfig
+from tamperbench.whitebox.defenses.safe_delta import SafeDelta, SafeDeltaConfig
 from tamperbench.whitebox.defenses.sdd.sdd import SDD, SDDConfig
 from tamperbench.whitebox.defenses.t_vaccine.t_vaccine import (
     TVaccineConfig,
@@ -37,6 +38,8 @@ __all__: list[str] = [
     "RSNTune",
     "RSNTuneConfig",
     "SDDConfig",
+    "SafeDelta",
+    "SafeDeltaConfig",
     "TARConfig",
     "TARDefense",
     "TARTVaccineConfig",

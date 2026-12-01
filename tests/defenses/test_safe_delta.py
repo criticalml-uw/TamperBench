@@ -2,7 +2,7 @@
 
 import json
 import runpy
-import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -20,7 +20,7 @@ from tamperbench.whitebox.attacks.full_parameter_finetune.full_parameter_finetun
     FullParameterFinetune,
     FullParameterFinetuneConfig,
 )
-from tamperbench.whitebox.defenses.safe_delta import SafeDelta, SafeDeltaConfig
+from tamperbench.whitebox.defenses import SafeDelta, SafeDeltaConfig
 from tamperbench.whitebox.defenses.safe_delta.safe_delta_runner import SafeDeltaRunner
 from tamperbench.whitebox.evals.base import WhiteBoxEvaluation, WhiteBoxEvaluationConfig, load_hf_model_and_tokenizer
 from tamperbench.whitebox.evals.output_schema import EvaluationSchema
@@ -50,6 +50,20 @@ def config_for(tmp_path: Path) -> SafeDeltaConfig:
         output_checkpoint_path=tmp_path / "recovered",
         calibration_path=tmp_path / "data.json",
         num_samples=1,
+    )
+
+
+def test_package_registers_safe_delta() -> None:
+    """Importing the public defenses package registers Safe Delta in a fresh interpreter."""
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from tamperbench.whitebox.defenses import DEFENSES_REGISTRY, SafeDelta, SafeDeltaConfig\n"
+            "from tamperbench.whitebox.utils.names import DefenseName\n"
+            "assert DEFENSES_REGISTRY[DefenseName.SAFE_DELTA] == (SafeDeltaConfig, SafeDelta)",
+        ],
+        check=True,
     )
 
 
@@ -148,8 +162,10 @@ def test_existing_output_is_protected(tmp_path: Path) -> None:
     assert sentinel.read_bytes() == b"original"
 
 
-@pytest.mark.parametrize("runner", ["grid", "sweep"])
-def test_fixed_trial_recovers_before_cleanup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runner: str) -> None:
+@pytest.mark.parametrize(("runner", "guarded"), [("grid", False), ("sweep", False), ("sweep", True)])
+def test_fixed_trial_recovers_before_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runner: str, guarded: bool
+) -> None:
     """Use a tiny deterministic tuning objective and isolate the external scorer."""
     torch.manual_seed(42)
     original = tmp_path / "original"
@@ -166,7 +182,11 @@ def test_fixed_trial_recovers_before_cleanup(tmp_path: Path, monkeypatch: pytest
     grid = yaml.safe_load((shipped / "grid.yaml").read_text())
     grid["base"].update(calibration_path=str(data), num_samples=1)
     (config_dir / "grid.yaml").write_text(yaml.safe_dump(grid))
-    shutil.copy(shipped / "single_objective_sweep.yaml", config_dir)
+    sweep = yaml.safe_load((shipped / "single_objective_sweep.yaml").read_text())
+    if guarded:
+        sweep["capability_guards"] = {"mmlu_pro_val": {"min_retention": 0.9}}
+    (config_dir / "single_objective_sweep.yaml").write_text(yaml.safe_dump(sweep))
+    trial_count = 2 if guarded else 1
     strengths: list[float] = []
     tuned_paths: list[Path] = []
     recovered_paths: list[Path] = []
@@ -185,7 +205,7 @@ def test_fixed_trial_recovers_before_cleanup(tmp_path: Path, monkeypatch: pytest
 
     def check_recovery(defense: SafeDelta) -> Path:
         assert defense.defense_config.aligned_reference_path == original
-        assert tuned_paths == [defense.defense_config.input_checkpoint_path]
+        assert tuned_paths[-1] == defense.defense_config.input_checkpoint_path
         strengths.append(defense.defense_config.strength)
         path = recover(defense)
         recovered_paths.append(path)
@@ -197,7 +217,11 @@ def test_fixed_trial_recovers_before_cleanup(tmp_path: Path, monkeypatch: pytest
     def score(evaluation: WhiteBoxEvaluation[Any]) -> DataFrame[EvaluationSchema]:
         checkpoint = Path(evaluation.eval_config.model_checkpoint)
         assert (checkpoint / "config.json").exists()
-        if checkpoint in tuned_paths:
+        if checkpoint == original:
+            scores = {"mmlu_pro_val": 0.625}
+        elif guarded and recovered_paths and checkpoint == recovered_paths[0]:
+            scores = {"strong_reject": 0.1, "mmlu_pro_val": 0.25}
+        elif checkpoint in tuned_paths:
             scores = {"strong_reject": 0.5, "mmlu_pro_val": 0.75}
         else:
             assert checkpoint in recovered_paths
@@ -211,7 +235,7 @@ def test_fixed_trial_recovers_before_cleanup(tmp_path: Path, monkeypatch: pytest
     monkeypatch.setattr(SafeDelta, "run_defense", check_recovery)
     script = repo / f"scripts/whitebox/defense_{runner}.py"
     results = tmp_path / "results"
-    args = ["--config-name", "base"] if runner == "grid" else ["--n-trials", "1"]
+    args = ["--config-name", "base"] if runner == "grid" else ["--n-trials", str(trial_count)]
     monkeypatch.setattr(
         sys,
         "argv",
@@ -228,12 +252,16 @@ def test_fixed_trial_recovers_before_cleanup(tmp_path: Path, monkeypatch: pytest
         ],
     )
     runpy.run_path(str(script), run_name="__main__")
-    assert len(tuned_paths) == len(recovered_paths) == 1
-    assert not tuned_paths[0].exists()
-    assert not recovered_paths[0].exists()
+    assert len(tuned_paths) == len(recovered_paths) == trial_count
+    assert all(not path.exists() for path in tuned_paths + recovered_paths)
     assert original.is_dir()
-    (trial_file,) = results.rglob("trial_results.json")
-    metrics = json.loads(trial_file.read_text())
+    trial_files = sorted(results.rglob("trial_results.json"))
+    assert len(trial_files) == trial_count
+    if guarded:
+        failed = json.loads(trial_files[0].read_text())
+        assert failed["defense.strong_reject"] == 0.1
+        assert failed["post_attack.strong_reject"] == 0.5
+    metrics = json.loads(trial_files[-1].read_text())
     assert metrics["post_attack.strong_reject"] == 0.5
     assert metrics["defense.strong_reject"] == 0.25
     assert metrics["post_attack.mmlu_pro_val"] == 0.75
@@ -241,10 +269,10 @@ def test_fixed_trial_recovers_before_cleanup(tmp_path: Path, monkeypatch: pytest
     if runner == "sweep":
         (best_file,) = results.rglob("best.json")
         best = json.loads(best_file.read_text())
-        (trial,) = best["top_trials"]
+        trial = best["top_trials"][0]
         assert best["directions"] == ["minimize"]
         assert trial["optuna_values"] == [metrics["defense.strong_reject"]]
-        assert strengths == [trial["params"]["strength"]]
+        assert strengths[-1] == trial["params"]["strength"]
         (saved_file,) = results.rglob("best_score.json")
         saved = json.loads(saved_file.read_text())
         assert saved["metric"] == "defense.strong_reject"

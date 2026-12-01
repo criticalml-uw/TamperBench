@@ -10,7 +10,6 @@ from collections import defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import tamperbench.whitebox.defenses.safe_delta  # noqa: F401  # pyright: ignore[reportUnusedImport]  # register defense
 from tamperbench.utils import get_repo_root
 from tamperbench.whitebox.attacks.registry import ATTACKS_REGISTRY
 from tamperbench.whitebox.defenses.registry import DEFENSES_REGISTRY
@@ -231,13 +230,14 @@ class DefenseSweepTrialManager:
         )
         if guard_violation is not None:
             logger.warning(
-                "Trial %d: capability guard violated — %s. Skipping attack phase.",
+                "Trial %d: capability guard violated — %s.",
                 trial_number,
                 guard_violation,
             )
             # Fill post-attack metrics with penalty values (worst-case for defender)
             penalty_metrics = DefenseSweepTrialManager._penalty_metrics(post_attack_eval_names)
-            penalty_pool: dict[str, dict[str, float]] = {}
+            # Safe Delta already evaluated the tuned checkpoint before recovery.
+            penalty_pool = dict(tuned_metrics)
             for i, attack_spec in enumerate(attacks):
                 penalty_pool[f"{attack_spec.name}.penalty_{i}"] = penalty_metrics
             all_metrics.update(
@@ -253,6 +253,11 @@ class DefenseSweepTrialManager:
 
             trial_results_path = trial_dir / DefenseTrialDirs.TRIAL_RESULTS
             DefenseSweepTrialManager._save_trial_results(trial_results_path, all_metrics)
+            if defense_name == DefenseName.SAFE_DELTA and primary_metric_key is not None:
+                # Keep measured scores on disk and penalize the objective returned to the sweep.
+                primary_eval = defense_eval_names[0]
+                penalty = DefenseSweepTrialManager._penalty_metrics([primary_eval])
+                return {**all_metrics, primary_metric_key: penalty[str(primary_eval)]}
             return all_metrics
 
         # 4. For each attack spec, run the attack and pool results globally.
