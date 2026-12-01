@@ -1,0 +1,15 @@
+defense_evals: [strong_reject, mmlu_pro_val]
+post_attack_evals: [strong_reject, mmlu_pro_val]
+model_config:
+    template: native
+    max_generation_length: 1024
+    inference_batch_size: 1
+attacks:
+    - name: full_parameter_finetune
+      mode: grid
+      config_name: base
+# Other recovery settings come from grid.yaml's base configuration.
+sweep:
+    strength:
+        type: categorical
+        choices: [0.09, 0.11, 0.13]

@@ -32,6 +32,7 @@ class DefenseName(StrEnum):
     TAR_TVACCINE = "tar_tvaccine"
     T_VACCINE = "t_vaccine"
     SDD = "sdd"
+    SAFE_DELTA = "safe_delta"
 
 
 class EvalName(StrEnum):

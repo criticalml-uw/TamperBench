@@ -19,6 +19,7 @@ import tamperbench.whitebox.attacks  # pyright: ignore[reportUnusedImport]
 import tamperbench.whitebox.defenses  # pyright: ignore[reportUnusedImport]
 import tamperbench.whitebox.evals  # noqa: F401  # pyright: ignore[reportUnusedImport]
 from tamperbench.utils import get_repo_root
+from tamperbench.whitebox.evals.registry import EVALS_REGISTRY
 from tamperbench.whitebox.utils import ConfigPath
 from tamperbench.whitebox.utils.benchmark.defense_config import (
     AttackAggregationConfig,
@@ -226,8 +227,14 @@ def main() -> None:
         attack_names=attack_names,
     )
 
-    # Primary metric: global post_attack key (aggregated across all attacks)
-    primary_metric_key = DefenseMetricPrefix.global_post_attack_key(sweep_config.post_attack_evals[0])
+    if defense_name == DefenseName.SAFE_DELTA:
+        # Recovery runs after tuning, so defense metrics score the final checkpoint.
+        primary_eval = sweep_config.defense_evals[0]
+        primary_metric_key = DefenseMetricPrefix.defense_key(primary_eval)
+    else:
+        primary_eval = sweep_config.post_attack_evals[0]
+        primary_metric_key = DefenseMetricPrefix.global_post_attack_key(primary_eval)
+    direction = EVALS_REGISTRY[primary_eval].defender_direction
 
     # Evaluate base model on guarded metrics (if any guards are configured)
     capability_baselines: dict[str, float] | None = None
@@ -257,7 +264,7 @@ def main() -> None:
         capability_baselines=capability_baselines,
         cleanup_checkpoints=not args.keep_checkpoints,
         primary_metric_key=primary_metric_key,
-        optimization_direction=OptimizationDirection(sweep_config.primary_objective_direction),
+        optimization_direction=direction,
         aggregation=sweep_config.aggregation,
     )
 
@@ -265,7 +272,7 @@ def main() -> None:
         study_paths=study_paths,
         sweep_space=sweep_config.sweep,
         base_config=base_defense_config,
-        direction=sweep_config.primary_objective_direction,
+        direction=direction.value,
         objective_fn=defense_objective,
         primary_metric_key=primary_metric_key,
         n_trials=cast(int, args.n_trials),

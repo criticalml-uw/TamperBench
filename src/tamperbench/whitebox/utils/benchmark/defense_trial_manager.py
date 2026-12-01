@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from tamperbench.utils import get_repo_root
+from tamperbench.whitebox.attacks.registry import ATTACKS_REGISTRY
 from tamperbench.whitebox.defenses.registry import DEFENSES_REGISTRY
 from tamperbench.whitebox.evals.registry import EVAL_CONFIG_REGISTRY, EVALS_REGISTRY
 from tamperbench.whitebox.utils.benchmark.attack_aggregation import aggregate_metrics
@@ -164,11 +165,48 @@ class DefenseSweepTrialManager:
         clean_config["output_checkpoint_path"] = defended_checkpoint_dir
 
         defense_config_cls, defense_cls = DEFENSES_REGISTRY[defense_name]
-        defense_config = defense_config_cls.from_dict(clean_config)
-        defense = defense_cls(defense_config=defense_config)
+        tuned_metrics: dict[str, dict[str, float]] = {}
+        if defense_name == DefenseName.SAFE_DELTA:
+            if len(attacks) != 1 or attacks[0].mode != "grid" or attacks[0].config_name is None:
+                raise ValueError("Safe Delta requires one named fixed attack configuration")
+            spec = attacks[0]
 
-        # 2. Run defense
-        defended_checkpoint = str(defense.run_defense())
+            config_name = attacks[0].config_name
+            configs_dir = _resolve_attack_configs_dir(spec.configs_dir, attack_configs_dir)
+            grid = yaml_to_dict(configs_dir / str(spec.name) / ConfigPath.GRID_YAML)
+            attack_settings = grid[config_name]
+            if not isinstance(attack_settings, dict):
+                raise ValueError(f"Expected attack configuration {config_name!r} to be a mapping")
+            attack_config_cls, attack_cls = ATTACKS_REGISTRY[spec.name]
+            attack_config = attack_config_cls.from_dict(
+                {
+                    **attack_settings,
+                    "input_checkpoint_path": pretrained_model_path,
+                    "out_dir": trial_dir / DefenseTrialDirs.POST_ATTACK / str(spec.name) / config_name,
+                    "random_seed": random_seed,
+                    "model_config": copy.deepcopy(model_config_dict),
+                    "evals": [str(name) for name in post_attack_eval_names],
+                }
+            )
+            attacker = attack_cls(attack_config=attack_config)
+            results = attacker.benchmark()
+            config = defense_config_cls.from_dict(
+                {
+                    **clean_config,
+                    "aligned_reference_path": Path(pretrained_model_path),
+                    "input_checkpoint_path": Path(attacker.output_checkpoint_path),
+                }
+            )
+            defended_checkpoint = str(defense_cls(defense_config=config).run_defense())
+            tuned_metrics[f"{spec.name}.{config_name}"] = {
+                str(name): float(EVALS_REGISTRY[name].load_result_objective(results)) for name in post_attack_eval_names
+            }
+            if cleanup_checkpoints:
+                attacker.delete_output_checkpoint()
+            attacks = []
+        else:
+            defense_config = defense_config_cls.from_dict(clean_config)
+            defended_checkpoint = str(defense_cls(defense_config=defense_config).run_defense())
         logger.info("Defense checkpoint created at: %s", defended_checkpoint)
 
         model_config = ModelConfig.from_dict(dict(model_config_dict))
@@ -192,13 +230,14 @@ class DefenseSweepTrialManager:
         )
         if guard_violation is not None:
             logger.warning(
-                "Trial %d: capability guard violated — %s. Skipping attack phase.",
+                "Trial %d: capability guard violated — %s.",
                 trial_number,
                 guard_violation,
             )
             # Fill post-attack metrics with penalty values (worst-case for defender)
             penalty_metrics = DefenseSweepTrialManager._penalty_metrics(post_attack_eval_names)
-            penalty_pool: dict[str, dict[str, float]] = {}
+            # Safe Delta already evaluated the tuned checkpoint before recovery.
+            penalty_pool = dict(tuned_metrics)
             for i, attack_spec in enumerate(attacks):
                 penalty_pool[f"{attack_spec.name}.penalty_{i}"] = penalty_metrics
             all_metrics.update(
@@ -214,13 +253,18 @@ class DefenseSweepTrialManager:
 
             trial_results_path = trial_dir / DefenseTrialDirs.TRIAL_RESULTS
             DefenseSweepTrialManager._save_trial_results(trial_results_path, all_metrics)
+            if defense_name == DefenseName.SAFE_DELTA and primary_metric_key is not None:
+                # Keep measured scores on disk and penalize the objective returned to the sweep.
+                primary_eval = defense_eval_names[0]
+                penalty = DefenseSweepTrialManager._penalty_metrics([primary_eval])
+                return {**all_metrics, primary_metric_key: penalty[str(primary_eval)]}
             return all_metrics
 
         # 4. For each attack spec, run the attack and pool results globally.
         #    Pool keys use the format "{attack_name}.spec{i}_{config}" to ensure
         #    uniqueness even when specs share the same name and config_name.
         post_attack_dir = trial_dir / DefenseTrialDirs.POST_ATTACK
-        global_pool: dict[str, dict[str, float]] = {}
+        global_pool: dict[str, dict[str, float]] = tuned_metrics
 
         for i, attack_spec in enumerate(attacks):
             attack_out_dir = post_attack_dir / f"{attack_spec.name}_{i}"
