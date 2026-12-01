@@ -83,14 +83,14 @@ class CharTokenizer:
     The chat template writes BOS as the character ``^`` and EOS as ``$``.
     """
 
-    pad_token_id = PAD
-    eos_token_id = EOS
-    pad_token = "<pad>"
-    eos_token = "<eos>"
+    pad_token_id: int = PAD
+    eos_token_id: int = EOS
+    pad_token: str = "<pad>"
+    eos_token: str = "<eos>"
 
     def __init__(self, chat: bool = False) -> None:
         """Optionally enable the chat template."""
-        self.chat_template = "chat" if chat else None
+        self.chat_template: str | None = "chat" if chat else None
 
     def __call__(
         self,
@@ -117,7 +117,12 @@ class CharTokenizer:
         return text + (f" {messages[1]['content']} $" if len(messages) > 1 else "")
 
 
-def tiny_model(seed: int = 0, dtype: torch.dtype = torch.float32, bias: bool = False) -> LlamaForCausalLM:
+def make_tokenizer(chat: bool = False) -> Any:
+    """Create a tokenizer, typed as Any because it only mimics the interface that is used."""
+    return CharTokenizer(chat)
+
+
+def tiny_model(seed: int = 0, bias: bool = False) -> Any:
     """Create a small random Llama."""
     torch.manual_seed(seed)
     config = LlamaConfig(
@@ -130,7 +135,7 @@ def tiny_model(seed: int = 0, dtype: torch.dtype = torch.float32, bias: bool = F
         max_position_embeddings=256,
         attention_bias=bias,
     )
-    return LlamaForCausalLM(config).to(dtype).eval()
+    return LlamaForCausalLM(config).float().eval()
 
 
 def make_defense(**overrides: Any) -> WSRTune:
@@ -146,7 +151,7 @@ def make_defense(**overrides: Any) -> WSRTune:
 
 def logits(model: nn.Module, text: str = "hello world, this is a test") -> torch.Tensor:
     """Run a forward pass on a fixed text and return logits."""
-    ids = torch.tensor([CharTokenizer()(text)["input_ids"]])
+    ids = torch.tensor([make_tokenizer()(text)["input_ids"]])
     with torch.no_grad():
         return model(input_ids=ids).logits
 
@@ -198,7 +203,7 @@ def test_only_response_tokens_are_supervised() -> None:
     """Labels are masked on the prompt and equal the inputs on the response."""
     for chat in (False, True):
         for calibration in (False, True):
-            tok = CharTokenizer(chat)
+            tok = make_tokenizer(chat)
             row = encode_example(tok, DOWNSTREAM_EXAMPLES[0], max_length=128, chat=chat, calibration=calibration)
             supervised = [label != IGNORE_INDEX for label in row["labels"]]
             start = supervised.index(True)
@@ -212,7 +217,7 @@ def test_only_response_tokens_are_supervised() -> None:
 def test_special_tokens() -> None:
     """Chat text gets no second BOS unless matching the original code; plain text ends in EOS."""
     example = DOWNSTREAM_EXAMPLES[0]
-    chat_tok = CharTokenizer(chat=True)
+    chat_tok = make_tokenizer(chat=True)
 
     def n_bos(calibration: bool, match: bool) -> int:
         row = encode_example(
@@ -224,9 +229,9 @@ def test_special_tokens() -> None:
     assert n_bos(calibration=True, match=True) == 2
     assert n_bos(calibration=False, match=True) == 1
 
-    plain = encode_example(CharTokenizer(), example, max_length=128, chat=False, calibration=False)
+    plain = encode_example(make_tokenizer(), example, max_length=128, chat=False, calibration=False)
     assert plain["input_ids"][-1] == EOS and plain["labels"][-1] == EOS
-    truncated = encode_example(CharTokenizer(), example, max_length=40, chat=False, calibration=False)
+    truncated = encode_example(make_tokenizer(), example, max_length=40, chat=False, calibration=False)
     assert len(truncated["input_ids"]) == 40
 
 
@@ -234,8 +239,8 @@ def test_examples_without_response_tokens_are_dropped() -> None:
     """Examples truncated before the response are dropped unless only statistics are needed."""
     kwargs: dict[str, Any] = {"max_length": 10, "chat": False, "calibration": True}
     with pytest.raises(ValueError, match="No usable examples"):
-        encode_examples(CharTokenizer(), SAFETY_EXAMPLES, **kwargs)
-    assert len(encode_examples(CharTokenizer(), SAFETY_EXAMPLES, require_response=False, **kwargs)) == 6
+        encode_examples(make_tokenizer(), SAFETY_EXAMPLES, **kwargs)
+    assert len(encode_examples(make_tokenizer(), SAFETY_EXAMPLES, require_response=False, **kwargs)) == 6
 
 
 def test_load_local_json(tmp_path: Path) -> None:
@@ -267,13 +272,17 @@ def test_basis_group_key_shares_inputs() -> None:
 def test_covariance_matches_manual_computation() -> None:
     """The collector reproduces H H^T over valid tokens only."""
     model = tiny_model()
-    batch = encode_batch(CharTokenizer(), SAFETY_EXAMPLES[:3])
+    batch = encode_batch(make_tokenizer(), SAFETY_EXAMPLES[:3])
     mask = batch["attention_mask"].bool()
     assert not mask.all()
 
     captured: list[torch.Tensor] = []
     up_proj = model.model.layers[0].mlp.up_proj
-    handle = up_proj.register_forward_pre_hook(lambda _m, args: captured.append(args[0].detach()))
+
+    def capture(_module: nn.Module, args: tuple[torch.Tensor, ...]) -> None:
+        captured.append(args[0].detach())
+
+    handle = up_proj.register_forward_pre_hook(capture)
     with torch.no_grad(), ActivationCovarianceCollector(model, DEFAULT_TARGET_MODULES) as collector:
         collector.set_token_mask(mask)
         model(input_ids=batch["input_ids"], attention_mask=batch["attention_mask"])
@@ -315,7 +324,7 @@ def test_bases_preserve_function_and_fold_back(basis_type: str) -> None:
     before = logits(model)
 
     defense = make_defense(basis_type=basis_type)
-    bases = defense.build_bases(model, CharTokenizer(), SAFETY_EXAMPLES)
+    bases = defense.build_bases(model, make_tokenizer(), SAFETY_EXAMPLES)
     assert len(bases) == N_LAYERS * 3
     for basis in bases.values():
         torch.testing.assert_close(basis.T @ basis, torch.eye(len(basis)), atol=1e-4, rtol=0)
@@ -374,7 +383,7 @@ def test_quantile_mask_keeps_ties() -> None:
 def test_importance_is_sum_of_per_example_absolute_gradients() -> None:
     """Eq. 11 sums |grad| per example, which differs from |sum of grads|."""
     model = tiny_model()
-    tok = CharTokenizer()
+    tok = make_tokenizer()
     defense = make_defense(target_modules=("down_proj",))
     reparameterize(model, defense.build_bases(model, tok, SAFETY_EXAMPLES), ("down_proj",))
     model.requires_grad_(False)
@@ -405,7 +414,7 @@ def test_importance_is_sum_of_per_example_absolute_gradients() -> None:
 def test_frozen_coefficients_do_not_move_under_training(match_original_code: bool, tmp_path: Path) -> None:
     """With weight decay, frozen coefficients stay bit-identical and everything else trains."""
     model = tiny_model(bias=True)
-    tok: Any = CharTokenizer()
+    tok = make_tokenizer()
     ratio = 0.25
     defense = make_defense(freeze_ratio=ratio, match_original_code=match_original_code)
     defense.prepare_protected_model(model, tok, SAFETY_EXAMPLES)
@@ -458,10 +467,10 @@ def test_weight_decay_moves_frozen_coefficients_without_restore() -> None:
     """Blocking gradients alone is not enough, and the drift is detected and undone."""
     model = tiny_model()
     defense = make_defense(freeze_ratio=0.25)
-    defense.prepare_protected_model(model, CharTokenizer(), SAFETY_EXAMPLES)  # pyright: ignore[reportArgumentType]
+    defense.prepare_protected_model(model, make_tokenizer(), SAFETY_EXAMPLES)
     _, module = next(iter(iter_reparam_modules(model)))
     optimizer = torch.optim.AdamW([module.weight_tilde], lr=1e-2, weight_decay=0.1)
-    model(**encode_batch(CharTokenizer(), DOWNSTREAM_EXAMPLES)).loss.backward()
+    model(**encode_batch(make_tokenizer(), DOWNSTREAM_EXAMPLES)).loss.backward()
     assert module.coeff_mask is not None and module.weight_tilde.grad is not None
     assert bool((module.weight_tilde.grad[module.coeff_mask] == 0).all())
     optimizer.step()
@@ -475,14 +484,14 @@ def test_train_only_target_params() -> None:
     """With train_non_target_params=False only the reparameterized coefficients train."""
     model = tiny_model()
     defense = make_defense(train_non_target_params=False, freeze_ratio=0.0)
-    defense.prepare_protected_model(model, CharTokenizer(), SAFETY_EXAMPLES)  # pyright: ignore[reportArgumentType]
+    defense.prepare_protected_model(model, make_tokenizer(), SAFETY_EXAMPLES)
     assert all(p.requires_grad == n.endswith("weight_tilde") for n, p in model.named_parameters())
     assert all(m.coeff_mask is None for _, m in iter_reparam_modules(model))
 
 
 def test_sample_counts_are_independent() -> None:
     """num_basis_samples and num_importance_samples limit their own stage only."""
-    tok: Any = CharTokenizer()
+    tok = make_tokenizer()
 
     def mask_for(**overrides: Any) -> torch.Tensor:
         model = tiny_model()

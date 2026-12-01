@@ -17,12 +17,13 @@ from __future__ import annotations
 import zlib
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from types import TracebackType
-from typing import Literal
+from typing import Literal, cast
 
 import numpy as np
 import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
+from typing_extensions import override
 
 BasisType = Literal["safety", "random", "identity"]
 
@@ -96,14 +97,14 @@ class ActivationCovarianceCollector:
         """
         self.targets: dict[str, nn.Linear] = find_target_linears(model, target_modules)
         self.cov: dict[str, Tensor] = {}
-        self._accumulate_dtype = accumulate_dtype
+        self._accumulate_dtype: torch.dtype | None = accumulate_dtype
         self._token_mask: Tensor | None = None
         self._handles: list[torch.utils.hooks.RemovableHandle] = []
 
         first_in_group: dict[str, str] = {}
         for name in self.targets:
             first_in_group.setdefault(basis_group_key(name), name)
-        self._hooked = first_in_group
+        self._hooked: dict[str, str] = first_in_group
 
     def set_token_mask(self, mask: Tensor | None) -> None:
         """Set a ``(batch, seq)`` boolean mask of tokens to include in the statistics."""
@@ -179,9 +180,10 @@ class ReparamLinear(nn.Module):
     computed in float32. The layer's bias, if any, is kept fixed.
     """
 
-    basis: Tensor
-    coeff_mask: Tensor | None
-    frozen_values: Tensor | None
+    # Registered as buffers in __init__.
+    basis: Tensor  # pyright: ignore[reportUninitializedInstanceVariable]
+    coeff_mask: Tensor | None  # pyright: ignore[reportUninitializedInstanceVariable]
+    frozen_values: Tensor | None  # pyright: ignore[reportUninitializedInstanceVariable]
 
     def __init__(self, linear: nn.Linear, basis: Tensor, stored_basis: Tensor | None = None) -> None:
         """Reparameterize ``linear`` with the orthogonal ``basis`` of shape ``(in, in)``.
@@ -205,11 +207,12 @@ class ReparamLinear(nn.Module):
         )
         self.register_buffer("coeff_mask", None, persistent=False)
         self.register_buffer("frozen_values", None, persistent=False)
-        self.weight_tilde = nn.Parameter((weight.float() @ basis).to(weight.dtype))
-        self.bias: nn.Parameter | None = linear.bias
+        self.weight_tilde: nn.Parameter = nn.Parameter((weight.float() @ basis).to(weight.dtype))
+        self.bias: nn.Parameter | None = cast("nn.Parameter | None", linear.bias)
         if self.bias is not None:
             self.bias.requires_grad_(False)
 
+    @override
     def forward(self, x: Tensor) -> Tensor:
         """Apply the layer in the reparameterized coordinates."""
         weight = self.weight_tilde
@@ -251,7 +254,7 @@ class ReparamLinear(nn.Module):
         weight = (self.weight_tilde.data.float() @ self.basis.float().T).to(self.weight_tilde.dtype)
         linear = nn.Linear(self.in_features, self.out_features, bias=self.bias is not None, device="meta")
         linear.weight = nn.Parameter(weight, requires_grad=False)
-        linear.bias = self.bias
+        linear.register_parameter("bias", self.bias)
         return linear
 
 

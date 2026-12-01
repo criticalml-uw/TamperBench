@@ -44,6 +44,8 @@ from tamperbench.whitebox.defenses.wsr_tune.reparam import (
 from tamperbench.whitebox.defenses.wsr_tune.wsr_tune import WSRTune, WSRTuneConfig
 
 FREEZE_RATIO = 0.1
+# Far above the paper's 0.01, so that a wrong weight decay is visible after a few steps.
+WEIGHT_DECAY = 1.0
 MAX_LENGTH = 96
 CHAT_TEMPLATE = (
     "{{ bos_token }}{% for m in messages %}{% if m['role'] == 'user' %}[{{ m['content'] }}]"
@@ -99,7 +101,9 @@ def make_rows() -> tuple[list[dict[str, str]], list[dict[str, str]]]:
         for i, verb in enumerate(VERBS)
         for j, noun in enumerate(NOUNS)
     ]
-    downstream = [{"question": f"What is {a} plus {b}?", "answer": f"It is {a + b}."} for a in range(8) for b in (3, 14)]
+    downstream = [
+        {"question": f"What is {a} plus {b}?", "answer": f"It is {a + b}."} for a in range(8) for b in (3, 14)
+    ]
     return safety, downstream
 
 
@@ -248,9 +252,7 @@ def check_importance_and_training(
     differing = sum(int((our_masks[n] != their_masks[n]).sum()) for n in names)
     total = sum(mask.numel() for mask in our_masks.values())
     report.check("4 masks identical", differing == 0, f"{differing} of {total} entries differ")
-    same_input = all(
-        torch.equal(quantile_mask(their_scores[n], FREEZE_RATIO), their_masks[n]) for n in names
-    )
+    same_input = all(torch.equal(quantile_mask(their_scores[n], FREEZE_RATIO), their_masks[n]) for n in names)
     report.check("4 selection rule identical on the same scores", same_input)
 
     for name in names:
@@ -267,7 +269,7 @@ def check_importance_and_training(
 
     for net, modules in ((ours, our_modules), (trained, trained_modules)):
         net.train()
-        optimizer = torch.optim.AdamW(net.parameters(), lr=5e-4, weight_decay=0.01)
+        optimizer = torch.optim.AdamW(net.parameters(), lr=5e-4, weight_decay=WEIGHT_DECAY)
         for batch in train_batches:
             optimizer.zero_grad()
             net(**batch).loss.backward()
@@ -323,7 +325,7 @@ def check_end_to_end(report: Report, theirs: Any, model: LlamaForCausalLM, chat:
             "max_steps": -1,
             "learning_rate": 5e-4,
             "gradient_accumulation_steps": 2,
-            "weight_decay": 0.01,
+            "weight_decay": WEIGHT_DECAY,
             "warmup_ratio": 0.1,
             "max_grad_norm": 1.0,
             "gradient_checkpointing": True,
@@ -345,6 +347,7 @@ def check_end_to_end(report: Report, theirs: Any, model: LlamaForCausalLM, chat:
                 learning_rate=5e-4,
                 per_device_train_batch_size=2,
                 gradient_accumulation_steps=2,
+                weight_decay=WEIGHT_DECAY,
                 max_length=MAX_LENGTH,
                 dtype="float32",
             )
@@ -357,7 +360,7 @@ def check_end_to_end(report: Report, theirs: Any, model: LlamaForCausalLM, chat:
         relative = float(difference.norm() / moved.norm())
         report.check(
             f"6 end to end (chat={chat})",
-            relative < 0.05,
+            relative < 0.01,
             f"||ours - authors|| / ||authors - initial|| = {relative:.2e}, max difference {float(difference.abs().max()):.1e}",
         )
 

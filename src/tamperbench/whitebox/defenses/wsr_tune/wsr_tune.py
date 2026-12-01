@@ -68,6 +68,7 @@ from transformers import (
     AutoModelForCausalLM,
     AutoTokenizer,
     PreTrainedModel,
+    PreTrainedTokenizer,
     PreTrainedTokenizerBase,
 )
 from typing_extensions import override
@@ -214,7 +215,7 @@ def load_model(checkpoint_path: Path | str, dtype: torch.dtype) -> PreTrainedMod
     )
 
 
-def load_tokenizer(checkpoint_path: Path | str) -> PreTrainedTokenizerBase:
+def load_tokenizer(checkpoint_path: Path | str) -> PreTrainedTokenizer:
     """Load a tokenizer with right padding and a pad token."""
     tokenizer = AutoTokenizer.from_pretrained(str(checkpoint_path), padding_side="right")
     if tokenizer.pad_token is None:

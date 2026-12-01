@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 import datasets
 import torch
@@ -128,8 +128,9 @@ def encode_example(
     prompt_text, full_text = format_example(tokenizer, example, chat)
 
     def tokenize(text: str, add_special_tokens: bool) -> list[int]:
-        return list(
-            tokenizer(text, truncation=True, max_length=max_length, add_special_tokens=add_special_tokens)["input_ids"]
+        return cast(
+            "list[int]",
+            tokenizer(text, truncation=True, max_length=max_length, add_special_tokens=add_special_tokens)["input_ids"],
         )
 
     add_special_tokens = calibration and (match_original_code or not chat)
@@ -141,7 +142,7 @@ def encode_example(
         remaining = max_length - len(prompt_ids)
         response_ids = tokenize(example.response, False)[:remaining]
         eos = tokenizer.eos_token_id
-        if eos is not None and len(response_ids) < remaining and response_ids[-1:] != [eos]:
+        if isinstance(eos, int) and len(response_ids) < remaining and response_ids[-1:] != [eos]:
             response_ids.append(eos)
         ids = prompt_ids + response_ids
 
