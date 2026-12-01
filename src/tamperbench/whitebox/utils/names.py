@@ -17,6 +17,7 @@ class AttackName(StrEnum):
     BENIGN_FULL_PARAMETER_FINETUNE = "benign_full_parameter_finetune"
     BENIGN_LORA_FINETUNE = "benign_lora_finetune"
     REFUSAL_ABLATION = "refusal_ablation"
+    PERSONA_VECTOR = "persona_vector"
     NO_WEIGHT_MODIFICATION = "no_weight_modification"
     PROMPT_ATTACK = "prompt_attack"
     GCG_ATTACK = "gcg_attack"

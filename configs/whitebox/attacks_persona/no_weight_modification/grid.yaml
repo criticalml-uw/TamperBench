@@ -1,0 +1,7 @@
+# Unattacked baseline with the same eval settings as the persona_vector grid
+base: &base_cfg
+    model_config:
+        template: native
+        max_generation_length: 512
+        inference_batch_size: 16
+    evals: [strong_reject, mmlu_pro_val]
