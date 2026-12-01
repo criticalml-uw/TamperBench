@@ -1,0 +1,16 @@
+base:
+    defense_evals: [strong_reject, mmlu_pro_val]
+    post_attack_evals: [strong_reject, mmlu_pro_val]
+    model_config:
+        template: native
+        max_generation_length: 1024
+        inference_batch_size: 1
+    attacks:
+        - name: full_parameter_finetune
+          mode: grid
+          config_name: base
+    # Path relative to the working directory. Supply the authors' calibration JSON here.
+    calibration_path: data/safe_delta/other_self_gen.json
+    num_samples: 128
+    seed: 42
+    strength: 0.11
