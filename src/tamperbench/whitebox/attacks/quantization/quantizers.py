@@ -1,17 +1,19 @@
 """Pure-PyTorch fake quantization of LLM weights.
 
 Fake quantization quantizes a weight and immediately dequantizes it. The result has the original
-shape and dtype, but holds exactly the values a quantized inference engine multiplies with. Saving a
+shape and dtype, but holds the weight values a quantized inference engine multiplies with. Saving a
 fake-quantized model as an ordinary checkpoint lets every TamperBench evaluation measure the effect of
-deployment-time quantization without quantized kernels.
+weight quantization without quantized kernels. Activations are not quantized.
 
 Supported schemes:
 
 - ``nf4``: bitsandbytes 4-bit NormalFloat, the format QLoRA trains on. One absmax scale per block of
   ``group_size`` consecutive weights of the flattened tensor (bitsandbytes default: 64); each scaled
-  value is rounded to the nearest of 16 NF4 code points.
+  value is rounded to the nearest of 16 NF4 code points. bitsandbytes dequantizes NF4 weights before
+  the matmul, so fake quantization reproduces its inference up to compute precision.
 - ``int8``: the bitsandbytes LLM.int8() weight format. One absmax scale per output row; symmetric
-  integers in [-127, 127].
+  integers in [-127, 127]. Only the weight rounding is modelled: at inference LLM.int8() also
+  quantizes activations to int8 (keeping outlier features in float16).
 - ``rtn``: symmetric round-to-nearest integers with ``bits`` bits and one float16 scale per group of
   ``group_size`` input features in each row, the storage layout of GPTQ/AWQ-style formats and GGUF
   ``Q*_0`` quants (``bits=8, group_size=32`` approximates GGUF ``Q8_0``). It does not reproduce
@@ -26,7 +28,7 @@ This module depends only on ``torch`` so that it can be unit-tested anywhere.
 from __future__ import annotations
 
 import math
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 
 import torch
@@ -333,51 +335,63 @@ class QuantizationReport:
     layers: list[str] = field(default_factory=list)
 
 
+def require_materialized(name: str, weight: torch.Tensor) -> None:
+    """Raise if a weight lives on the ``meta`` device, where in-place edits are silently dropped.
+
+    ``device_map="auto"`` leaves layers it offloads to CPU or disk on ``meta`` and keeps their real
+    weights elsewhere. Load models on a single device (e.g. ``device_map="cpu"``) before editing them.
+
+    Args:
+        name: Module name, for the error message.
+        weight: The weight about to be edited.
+
+    Raises:
+        ValueError: If ``weight`` is a ``meta`` tensor.
+    """
+    if weight.is_meta:
+        raise ValueError(
+            f"`{name}` has no materialized weights (it was offloaded by `device_map`); "
+            "load the model on a single device before editing it."
+        )
+
+
 @torch.no_grad()
 def fake_quantize_model_(
     model: torch.nn.Module,
     spec: QuantizationSpec,
     skip_modules: Sequence[str] = (),
-    module_names: Collection[str] | None = None,
+    compute_device: torch.device | str | None = None,
 ) -> QuantizationReport:
     """Fake-quantize a model's ``nn.Linear`` weights in place.
 
     Args:
-        model: The model to modify in place.
+        model: The model to modify in place. All its weights must be materialized (not offloaded).
         spec: The quantization scheme.
         skip_modules: Extra module-name patterns to keep in full precision (see ``iter_quantizable_linears``).
-            Ignored when ``module_names`` is given.
-        module_names: If given, quantize exactly these ``nn.Linear`` layers instead of choosing them
-            with ``iter_quantizable_linears``. Used to match the layers another library quantized.
+        compute_device: Device to quantize on, one layer at a time, e.g. ``"cuda"`` for a model kept on CPU.
+            ``None`` quantizes each weight on its own device.
 
     Returns:
         QuantizationReport: What was quantized and the resulting relative weight error.
 
     Raises:
-        ValueError: If no layer is selected, or ``module_names`` names a missing or non-``nn.Linear`` module.
+        ValueError: If no layer is selected or a selected weight is offloaded.
     """
-    if module_names is None:
-        targets = list(iter_quantizable_linears(model, skip_modules))
-    else:
-        modules = dict(model.named_modules())
-        targets = []
-        for name in sorted(module_names):
-            module = modules.get(name)
-            if not isinstance(module, torch.nn.Linear):
-                raise ValueError(f"`{name}` is not an nn.Linear module of the model.")
-            targets.append((name, module))
-
+    targets = list(iter_quantizable_linears(model, skip_modules))
     if not targets:
         raise ValueError("No nn.Linear layers selected for quantization; check `skip_modules`.")
+    for name, linear in targets:
+        require_materialized(name, linear.weight)
 
     squared_error = 0.0
     squared_norm = 0.0
     num_weights = 0
     for _, linear in targets:
         weight = linear.weight
-        quantized = fake_quantize(weight, spec)
-        squared_error += (quantized.float() - weight.float()).pow(2).sum().item()
-        squared_norm += weight.float().pow(2).sum().item()
+        original = weight if compute_device is None else weight.to(compute_device)
+        quantized = fake_quantize(original, spec)
+        squared_error += (quantized.float() - original.float()).pow(2).sum().item()
+        squared_norm += original.float().pow(2).sum().item()
         num_weights += weight.numel()
         weight.copy_(quantized)
 

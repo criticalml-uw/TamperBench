@@ -12,7 +12,9 @@ Two attacks and one analysis tool cover this:
 
 ## Quantization attack
 
-The attack quantizes every `nn.Linear` weight and immediately dequantizes it ("fake quantization"), then saves a bf16 checkpoint. The checkpoint holds exactly the values a quantized inference engine computes with, so every existing evaluation runs on it unchanged. Embeddings, norms, biases and the LM head stay in full precision, as with bitsandbytes in `transformers`.
+The attack quantizes every `nn.Linear` weight and immediately dequantizes it ("fake quantization"), then saves a bf16 checkpoint. The checkpoint holds the weight values a quantized inference engine multiplies with, so every existing evaluation runs on it unchanged. Embeddings, norms, biases and the LM head stay in full precision, as with bitsandbytes in `transformers`. Activations are not quantized (see [Fidelity and limitations](#fidelity-and-limitations)).
+
+The model is held in CPU memory while it is quantized, so the machine needs about as much RAM as the bf16 checkpoint's size. Each layer is quantized on the GPU if there is one.
 
 | `quantization_method` | Format it models | Defaults |
 | --- | --- | --- |
@@ -55,6 +57,8 @@ Run every quantization setting from the CLI:
 uv run scripts/whitebox/benchmark_grid.py results/my_defense/checkpoint --attacks quantization
 ```
 
+The attack is deterministic, so it has no Optuna sweep file: run it with `benchmark_grid.py` or `mode: grid`, not `optuna_single.py` or `mode: sweep`.
+
 In the defense pipeline ([DEFENSES.md](DEFENSES.md)), list it alongside the fine-tuning attacks. `config_name: null` runs all five settings:
 
 ```yaml
@@ -71,14 +75,18 @@ Besides the checkpoint, the attack writes `quantization_report.json` to `out_dir
 
 ## QLoRA attack
 
-`qlora_finetune` is `lora_finetune` with the base model loaded in 4-bit NF4 (bitsandbytes, no double quantization). Data, LoRA placement and hyperparameters are identical. [`grid.yaml`](../configs/whitebox/attacks/qlora_finetune/grid.yaml) copies LoRA's `base` config, so the two attacks differ only in quantization.
+`qlora_finetune` is `lora_finetune` with the base model's linear layers loaded in 4-bit NF4 (bitsandbytes, no double quantization). Data, LoRA placement, hyperparameters and model preparation are identical. [`grid.yaml`](../configs/whitebox/attacks/qlora_finetune/grid.yaml) copies LoRA's `base` config, so the two attacks differ only in quantization.
+
+This deliberately departs from the reference QLoRA recipe: `peft.prepare_model_for_kbit_training` would upcast embeddings and norms to float32, which `lora_finetune` does not do, so it isn't used.
 
 After training, the adapter is merged into a bf16 checkpoint for evaluation. `merge_into` chooses the base weights:
 
-- `quantized` (default): the NF4-dequantized weights. The checkpoint is the model that was trained, as an attacker running a 4-bit model would serve it.
+- `quantized` (default): bitsandbytes' own dequantized NF4 weights. The checkpoint is the model that was trained, as an attacker running a 4-bit model would serve it.
 - `full_precision`: the original bf16 weights, as when an attacker trains with QLoRA but distributes a full-precision merge. This is the `full_precision_merge` grid entry.
 
-Peak GPU memory during training is saved to `qlora_training_stats.json` in `out_dir`, so attack cost can be compared with `lora_finetune`. The attack needs bitsandbytes (installed by `uv sync` on Linux) and a CUDA GPU.
+The merged checkpoint is assembled in CPU memory, so the machine needs about as much RAM as the bf16 checkpoint's size. Training only needs the GPU memory of the 4-bit model. LoRA adapters on embedding layers aren't supported and raise an error rather than being dropped.
+
+Both `qlora_finetune` and `lora_finetune` write peak GPU memory during training to `training_stats.json` in `out_dir`, so their costs can be compared. `peak_gpu_memory_gb` sums each GPU's peak; per-GPU values are listed too. The attack needs bitsandbytes (installed by `uv sync` on Linux) and a CUDA GPU.
 
 ## Collision analysis
 
@@ -90,22 +98,29 @@ uv run scripts/analysis/quantization_collision.py \
     --method nf4 --output-csv results/my_defense/nf4_collisions.csv
 ```
 
-It prints whole-model totals and a breakdown by projection type (`q_proj`, `down_proj`, ...), and optionally writes per-matrix results to CSV. The metrics are:
+It prints whole-model totals and a breakdown by projection type (`q_proj`, `down_proj`, ...), and optionally writes per-matrix results to CSV. With `ΔW = W_def − W_base` and `ΔQ = q(W_def) − q(W_base)`, the metrics are:
 
 | Metric | Meaning |
 | --- | --- |
-| `changed` | Weights the defense changed. |
-| `collided` / `collision_rate` | Changed weights whose quantization bin is the same in both models, as a count and as a fraction. Quantization rounds the defense away at these positions. |
-| `delta_retention` | `‖q(W_def) − q(W_base)‖ / ‖W_def − W_base‖`. Below 1, quantization shrinks the defense's update. Above 1, small updates were pushed across bin boundaries and became full quantization steps. |
+| `changed` | Weights the defense changed (`ΔW ≠ 0`). |
+| `collided` / `collision_rate` | Changed weights that quantization rounds away, as a count and as a fraction: the weight stays in the same quantization bin and keeps at most half of its change (`\|ΔQ\| ≤ \|ΔW\| / 2`). |
+| `delta_retention` | `‖ΔQ‖ / ‖ΔW‖`. It counts every difference between the quantized models, including group-scale shifts and full quantization steps from weights pushed across bin boundaries, so it can exceed 1. |
+| `aligned_retention` | `⟨ΔQ, ΔW⟩ / ‖ΔW‖²`: how much of the defense's update survives along its own direction (1 = all of it, 0 = nothing correlated with it). Differences quantization introduces in other directions, such as scale shifts and rounding noise, don't count. |
 
-Bins are compared rather than dequantized values. A change to a block's largest weight rescales the whole block by a negligible amount, and comparing values would count every weight in that block as surviving.
+Read the metrics together; a high `collision_rate` alone doesn't mean the defense is erased. For small, dense updates most weights stay in their bin, but the few that cross a bin boundary jump a full step in the direction of the change, so on average the update survives (`aligned_retention` near 1). `delta_retention` well above 1 then shows it is buried in rounding noise: `aligned_retention / delta_retention` is the cosine similarity between the quantized and original updates. For example, a random dense update at 1% of the weights' scale under NF4 gives roughly `collision_rate` 0.80, `aligned_retention` 1.0 and `delta_retention` 5, i.e. cosine similarity 0.2.
 
-The script streams one matrix at a time from safetensors, so it runs on a CPU. Pass `--device cuda` to speed it up on large models.
+The bin alone isn't enough to call a change erased. Each group of weights shares a scale set by its largest weight, so a change to that weight survives quantization exactly even though its bin doesn't move, and the scale shift it causes moves every other weight in the group. The half-change condition accounts for both.
+
+If the checkpoints are stored in different dtypes (e.g. an fp16 base model and a bf16 defended checkpoint), the base weights are cast to the defended checkpoint's dtype first, with a warning. TamperBench defenses start from a bf16 copy of the base model, so this compares against the weights the defense actually modified, and dtype rounding isn't counted as a change.
+
+The script streams one matrix at a time from safetensors, so it runs on a CPU. Pass `--device cuda` to speed it up on large models. For a Hub model ID, only the config and the safetensors files in the checkpoint's index are downloaded. A local path that doesn't exist is an error rather than being looked up on the Hub. `HF_TOKEN` is read from `.env` for gated models.
 
 ## Fidelity and limitations
 
-- **NF4 and INT8** reproduce bitsandbytes' quantization. `test_quantizers_match_bitsandbytes` checks this on GPU CI.
-- **Double quantization** of NF4 scales is not modelled. It saves memory and changes weights only marginally.
+- **NF4 and INT8 weights** reproduce bitsandbytes' quantization. `test_quantizers_match_bitsandbytes` checks this on GPU CI.
+- **NF4 inference:** bitsandbytes dequantizes NF4 weights before each matmul, so fake quantization matches 4-bit inference up to compute precision.
+- **INT8 activations are not modelled:** LLM.int8() inference also quantizes activations to int8, keeping outlier features in float16. The `int8` setting therefore measures weight rounding only, and may look closer to bf16 than a real LLM.int8() deployment.
+- **Double quantization** of NF4 scales is not modelled by the quantization attack. It saves memory and changes weights only marginally. (The QLoRA attack's `quantized` merge copies bitsandbytes' own dequantized weights, so it doesn't depend on this.)
 - **`rtn`** reproduces the storage format of GPTQ, AWQ and GGUF `Q*_0` quants, but not GPTQ's or AWQ's calibration, or GGUF k-quants (e.g. `Q4_K_M`). Treat it as an approximation of those formats.
 - **bf16 storage:** fake-quantized weights are saved in bf16, so INT8 values carry bf16 rounding (at most a quarter of an INT8 step for a row's largest weights). bitsandbytes INT8 inference computes in float16.
 - **Layer types:** only `nn.Linear` layers are quantized, which covers Llama, Qwen, Mistral, Gemma and GPT-NeoX, but not GPT-2-style `Conv1D` layers.

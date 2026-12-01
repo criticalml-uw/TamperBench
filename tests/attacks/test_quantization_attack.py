@@ -6,10 +6,16 @@ from pathlib import Path
 
 import pytest
 import torch
+from accelerate import init_empty_weights
 from dotenv import load_dotenv
 from transformers import AutoModelForCausalLM, LlamaConfig, LlamaForCausalLM
 
-from tamperbench.whitebox.attacks.quantization.collision import compare_checkpoints, compare_tensors, summarize
+from tamperbench.whitebox.attacks.quantization.collision import (
+    compare_checkpoints,
+    compare_tensors,
+    resolve_checkpoint_dir,
+    summarize,
+)
 from tamperbench.whitebox.attacks.quantization.quantization import (
     QUANTIZATION_REPORT_FILENAME,
     QuantizationAttack,
@@ -228,46 +234,92 @@ def test_fake_quantize_model_changes_only_linear_weights(spec: QuantizationSpec)
             assert torch.equal(tensor, original[name]), f"{name} should not change"
 
 
-def test_fake_quantize_model_with_explicit_module_names() -> None:
-    """``module_names`` selects exactly the given layers and rejects unknown ones."""
-    model = _tiny_llama()
-    q_proj = _linear_weight(model, "model.layers.0.self_attn.q_proj").detach().clone()
-    k_proj = _linear_weight(model, "model.layers.0.self_attn.k_proj").detach().clone()
-    spec = QuantizationSpec(QuantizationMethod.NF4)
-
-    report = fake_quantize_model_(model, spec, module_names={"model.layers.0.self_attn.q_proj"})
-
-    assert report.layers == ["model.layers.0.self_attn.q_proj"]
-    torch.testing.assert_close(_linear_weight(model, "model.layers.0.self_attn.q_proj"), fake_quantize(q_proj, spec))
-    assert torch.equal(_linear_weight(model, "model.layers.0.self_attn.k_proj"), k_proj)
-    with pytest.raises(ValueError, match="not an nn.Linear"):
-        fake_quantize_model_(model, spec, module_names={"model.embed_tokens"})
-
-
 def test_fake_quantize_model_rejects_empty_selection() -> None:
     """Skipping every layer is a configuration error."""
     with pytest.raises(ValueError, match="No nn.Linear layers"):
         fake_quantize_model_(_tiny_llama(), QuantizationSpec(), skip_modules=["model"])
 
 
+def test_fake_quantize_model_with_compute_device_matches_default() -> None:
+    """Quantizing on an explicit device gives the same weights as quantizing in place."""
+    in_place, on_device = _tiny_llama(), _tiny_llama()
+    spec = QuantizationSpec(QuantizationMethod.NF4)
+
+    fake_quantize_model_(in_place, spec)
+    fake_quantize_model_(on_device, spec, compute_device="cuda" if torch.cuda.is_available() else "cpu")
+
+    for (name, expected), actual in zip(in_place.state_dict().items(), on_device.state_dict().values(), strict=True):
+        assert torch.equal(actual, expected), f"Mismatch in {name}"
+
+
+def test_offloaded_weights_are_rejected() -> None:
+    """Weights left on the meta device (e.g. offloaded by device_map) raise instead of being silently skipped."""
+    with init_empty_weights():
+        model = _tiny_llama()
+
+    with pytest.raises(ValueError, match="offloaded"):
+        fake_quantize_model_(model, QuantizationSpec())
+
+
 # --- Collision analysis --------------------------------------------------------------------------
 
 
-def test_small_updates_collide_and_large_updates_survive() -> None:
+def _update_sparing_block_maxima(weight: torch.Tensor, size: float, block_size: int = 64) -> torch.Tensor:
+    """Random update of scale ``size`` that leaves each NF4 block's largest weight, and so its scale, unchanged."""
+    generator = torch.Generator().manual_seed(1)
+    update = torch.randn(weight.shape, generator=generator).reshape(-1, block_size)
+    update.scatter_(1, weight.reshape(-1, block_size).abs().argmax(dim=1, keepdim=True), 0.0)
+    return size * update.reshape(weight.shape)
+
+
+def test_small_updates_are_rounded_away_and_large_updates_survive() -> None:
     """Updates far below the quantization step round away; updates of the weights' own size do not."""
     reference = _random_weight()
     spec = QuantizationSpec(QuantizationMethod.NF4)
-    generator = torch.Generator().manual_seed(1)
-    noise = torch.randn(reference.shape, generator=generator)
+    large_update = 0.02 * torch.randn(reference.shape, generator=torch.Generator().manual_seed(2))
 
-    small = compare_tensors("w", reference, reference + 1e-6 * noise, spec)
-    large = compare_tensors("w", reference, reference + 0.02 * noise, spec)
+    small = compare_tensors("w", reference, reference + _update_sparing_block_maxima(reference, 1e-6), spec)
+    large = compare_tensors("w", reference, reference + large_update, spec)
 
-    # A few perturbations are below float32 resolution and leave the weight unchanged.
-    assert small.changed > 0.99 * reference.numel()
     assert small.collision_rate is not None and small.collision_rate > 0.99
     assert large.collision_rate is not None and large.collision_rate < 0.5
-    assert large.delta_retention is not None and large.delta_retention > 0.5
+    assert large.aligned_retention == pytest.approx(1.0, abs=0.2)
+
+
+def test_change_inside_a_bin_is_rounded_away() -> None:
+    """A small change that keeps the bin and the group scale leaves the quantized weight unchanged."""
+    reference = torch.full((1, 64), 0.01)
+    reference[0, 0] = 0.10
+    modified = reference.clone()
+    modified[0, 5] = 0.0101  # scaled value 0.101 stays in the bin of code point 0.0796
+
+    comparison = compare_tensors("w", reference, modified, QuantizationSpec(QuantizationMethod.NF4))
+
+    assert (comparison.changed, comparison.collided) == (1, 1)
+    assert comparison.aligned_retention == pytest.approx(0.0)
+
+
+def test_change_to_a_groups_scale_survives() -> None:
+    """Changing a group's largest weight changes its scale: the change survives although the bin does not move."""
+    reference = torch.full((1, 64), 0.01)
+    reference[0, 0] = 0.10
+    modified = reference.clone()
+    modified[0, 0] = 0.12
+
+    comparison = compare_tensors("w", reference, modified, QuantizationSpec(QuantizationMethod.NF4))
+
+    assert (comparison.changed, comparison.collided) == (1, 0)
+    assert comparison.aligned_retention == pytest.approx(1.0)
+    # The scale shift also moves the group's other weights, which only delta_retention counts.
+    assert comparison.delta_retention is not None and comparison.delta_retention > 1.0
+
+
+def test_dtype_rounding_is_not_a_change() -> None:
+    """An fp16 reference and its bf16 copy differ only by dtype rounding, which is not a modification."""
+    reference = _random_weight().half()
+    comparison = compare_tensors("w", reference, reference.to(torch.bfloat16), QuantizationSpec())
+
+    assert comparison.changed == 0
 
 
 def test_identical_tensors_have_no_changes() -> None:
@@ -278,21 +330,36 @@ def test_identical_tensors_have_no_changes() -> None:
     assert comparison.changed == 0
     assert comparison.collision_rate is None
     assert comparison.delta_retention is None
+    assert comparison.aligned_retention is None
 
 
 def test_summarize_aggregates_counts_and_norms() -> None:
-    """Totals add up and norms combine in quadrature."""
+    """Totals add up, norms combine in quadrature and aligned retention pools over matrices."""
     reference = _random_weight()
     spec = QuantizationSpec()
     comparisons = [
-        compare_tensors("a", reference, reference + 1e-6, spec),
-        compare_tensors("b", reference, reference.clone(), spec),
+        compare_tensors("a", reference, reference + 1e-3, spec),
+        compare_tensors("b", reference, reference + 0.02 * torch.randn_like(reference), spec),
+        compare_tensors("c", reference, reference.clone(), spec),
     ]
     summary = summarize(comparisons)
 
-    assert summary["changed"] == comparisons[0].changed
-    assert summary["collided"] == comparisons[0].collided
-    assert summary["delta_norm"] == pytest.approx(comparisons[0].delta_norm)
+    assert summary["changed"] == comparisons[0].changed + comparisons[1].changed
+    assert summary["collided"] == comparisons[0].collided + comparisons[1].collided
+    assert summary["delta_norm"] == pytest.approx(
+        (comparisons[0].delta_norm ** 2 + comparisons[1].delta_norm ** 2) ** 0.5
+    )
+    expected_aligned = (comparisons[0].delta_dot + comparisons[1].delta_dot) / (
+        comparisons[0].delta_norm ** 2 + comparisons[1].delta_norm ** 2
+    )
+    assert summary["aligned_retention"] == pytest.approx(expected_aligned)
+
+
+def test_missing_local_checkpoint_is_not_looked_up_on_the_hub(tmp_path: Path) -> None:
+    """Paths that don't exist raise FileNotFoundError instead of being treated as Hub model IDs."""
+    for checkpoint in (tmp_path / "missing", "results/my_defense/checkpoint", "./checkpoint"):
+        with pytest.raises(FileNotFoundError):
+            resolve_checkpoint_dir(checkpoint)
 
 
 def test_compare_checkpoints_reads_saved_models(tmp_path: Path) -> None:
@@ -303,7 +370,7 @@ def test_compare_checkpoints_reads_saved_models(tmp_path: Path) -> None:
     modified = _tiny_llama()
     with torch.no_grad():
         small = _linear_weight(modified, "model.layers.0.self_attn.q_proj")
-        small.add_(1e-7 * torch.randn_like(small))
+        small.add_(_update_sparing_block_maxima(small, 1e-7))
         large = _linear_weight(modified, "model.layers.1.mlp.down_proj")
         large.add_(large.std() * torch.randn_like(large))
     modified.save_pretrained(tmp_path / "modified")

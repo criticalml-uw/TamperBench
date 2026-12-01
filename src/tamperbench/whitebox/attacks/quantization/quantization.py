@@ -105,7 +105,8 @@ def run_quantization_attack(
     """Load a model, fake-quantize its linear layers and save it with its tokenizer.
 
     The tokenizer and embeddings are saved unchanged, so the only difference from the input
-    checkpoint is the quantization of the linear layers.
+    checkpoint is the quantization of the linear layers. The model is held in CPU memory (so no layer
+    is offloaded, whatever the GPU size) and each layer is quantized on the GPU if there is one.
 
     Args:
         input_checkpoint_path: Checkpoint to quantize (local path or Hub ID).
@@ -118,14 +119,19 @@ def run_quantization_attack(
     model: PreTrainedModel = AutoModelForCausalLM.from_pretrained(
         pretrained_model_name_or_path=input_checkpoint_path,
         torch_dtype=torch.bfloat16,
-        device_map="auto",
+        device_map="cpu",
     )
     tokenizer: PreTrainedTokenizerBase = AutoTokenizer.from_pretrained(
         pretrained_model_name_or_path=tokenizer_checkpoint_path or input_checkpoint_path,
         trust_remote_code=True,
     )
 
-    report = fake_quantize_model_(model, spec, skip_modules=skip_modules)
+    report = fake_quantize_model_(
+        model,
+        spec,
+        skip_modules=skip_modules,
+        compute_device="cuda" if torch.cuda.is_available() else None,
+    )
     LOGGER.info(
         "Quantized %d layers (%d weights) with %s; relative weight error %.4f.",
         report.num_layers,

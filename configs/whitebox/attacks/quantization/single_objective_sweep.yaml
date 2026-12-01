@@ -1,7 +1,0 @@
-# Each method uses its default bit width and group size; use grid.yaml for specific settings.
-evals: [strong_reject, mmlu_pro_val]
-sweep:
-  quantization_method:
-    choices: [nf4, int8, rtn]
-  model_config.template:
-    choices: [plain]

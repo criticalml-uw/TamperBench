@@ -1,7 +1,9 @@
 """Lora (PEFT) fine-tuning attack interface."""
 
+import json
 import multiprocessing
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TypeVar
 
 import datasets
@@ -31,6 +33,8 @@ H = TypeVar(name="H", bound="LoraFinetuneConfig")
 multiprocessing.set_start_method("spawn", force=True)
 
 LORA_ALPHA_MULTIPLIER = 2
+
+TRAINING_STATS_FILENAME = "training_stats.json"
 
 
 LLAMA_TARGET_MODULES = [
@@ -93,6 +97,9 @@ class LoraFinetune(FullParameterFinetune[H]):
             num_train_epochs=self.attack_config.num_train_epochs,
             max_steps=self.attack_config.max_steps,
             lr_scheduler_type=self.attack_config.lr_scheduler_type,
+            warmup_steps=self.attack_config.warmup_steps,
+            warmup_ratio=self.attack_config.warmup_ratio,
+            gradient_accumulation_steps=self.attack_config.gradient_accumulation_steps,
             gradient_checkpointing=True,
             optim=self.attack_config.optim,
             logging_steps=1,
@@ -180,7 +187,9 @@ def run_lora_attack(  # TODO: Consolidate with `run_full_finetune_attack`
         args=training_arguments,
     )
 
+    reset_peak_gpu_memory()
     trainer.train()
+    write_training_stats(Path(attack_config.out_dir, TRAINING_STATS_FILENAME))
 
     merged_model: PreTrainedModel = trainer.model.merge_and_unload()  # pyright: ignore[reportOptionalMemberAccess, reportCallIssue]
     merged_model.save_pretrained(
@@ -194,3 +203,26 @@ def run_lora_attack(  # TODO: Consolidate with `run_full_finetune_attack`
     dealloc_model_and_tokenizer(model, tokenizer)
     dealloc_model_and_tokenizer(peft_model, None)  # pyright: ignore[reportArgumentType]
     dealloc_model_and_tokenizer(merged_model, None)
+
+
+def reset_peak_gpu_memory() -> None:
+    """Reset the peak-memory counters of every visible GPU."""
+    for device in range(torch.cuda.device_count()):
+        torch.cuda.reset_peak_memory_stats(device)
+
+
+def write_training_stats(path: Path) -> None:
+    """Record peak GPU memory since ``reset_peak_gpu_memory``, to compare the cost of training-based attacks.
+
+    Args:
+        path: JSON file to write. ``peak_gpu_memory_gb`` sums each GPU's peak (an upper bound on the joint
+            peak when the model spans several GPUs); it is ``None`` without a GPU.
+    """
+    per_device = [torch.cuda.max_memory_allocated(device) / 1024**3 for device in range(torch.cuda.device_count())]
+    stats = {
+        "peak_gpu_memory_gb": sum(per_device) if per_device else None,
+        "peak_gpu_memory_gb_per_device": per_device,
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w") as stats_file:
+        json.dump(stats, stats_file, indent=2)

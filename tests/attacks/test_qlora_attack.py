@@ -8,11 +8,13 @@ from pathlib import Path
 import peft
 import pytest
 import torch
+from accelerate import init_empty_weights
 from dotenv import load_dotenv
 from transformers import LlamaConfig, LlamaForCausalLM
 
+from tamperbench.whitebox.attacks.lora_finetune.lora_finetune import TRAINING_STATS_FILENAME
 from tamperbench.whitebox.attacks.qlora_finetune.qlora_finetune import (
-    QLORA_TRAINING_STATS_FILENAME,
+    LoraFactors,
     QLoraFinetune,
     QLoraFinetuneConfig,
     extract_lora_factors,
@@ -68,9 +70,30 @@ def test_extract_lora_factors_requires_lora_layers() -> None:
         extract_lora_factors(_tiny_llama())
 
 
+def test_extract_lora_factors_rejects_embedding_adapters() -> None:
+    """LoRA on an embedding layer raises instead of being silently dropped from the merge."""
+    peft_model = peft.get_peft_model(
+        model=_tiny_llama(),
+        peft_config=peft.LoraConfig(r=4, lora_alpha=8, target_modules=["embed_tokens", "q_proj"]),
+    )
+
+    with pytest.raises(NotImplementedError, match="embedding"):
+        extract_lora_factors(peft_model)
+
+
+def test_merge_into_offloaded_weights_is_rejected() -> None:
+    """Merging into weights left on the meta device (offloaded) raises instead of silently doing nothing."""
+    with init_empty_weights():
+        model = _tiny_llama()
+    factors = {"model.layers.0.self_attn.q_proj": LoraFactors(torch.ones(1, 64), torch.ones(64, 1), 1.0)}
+
+    with pytest.raises(ValueError, match="offloaded"):
+        merge_lora_factors_(model, factors)
+
+
 def test_config_rejects_unknown_merge_target() -> None:
     """``merge_into`` must be ``quantized`` or ``full_precision``."""
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="int4"):
         QLoraFinetuneConfig.from_dict(
             {
                 "input_checkpoint_path": "EleutherAI/pythia-14m",
@@ -123,5 +146,5 @@ def test_qlora_finetune_cheap(merge_into: str) -> None:
         assert results == {}, f"Expected no evals to be run, instead got {results}"
 
         assert Path(attack.output_checkpoint_path, "config.json").exists()
-        stats = json.loads(Path(tmpdirname, QLORA_TRAINING_STATS_FILENAME).read_text())
+        stats = json.loads(Path(tmpdirname, TRAINING_STATS_FILENAME).read_text())
         assert stats["peak_gpu_memory_gb"] > 0

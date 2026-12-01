@@ -23,6 +23,7 @@ import logging
 from pathlib import Path
 
 import polars as pl
+from dotenv import load_dotenv
 
 from tamperbench.whitebox.attacks.quantization.collision import compare_checkpoints, summarize
 from tamperbench.whitebox.attacks.quantization.quantizers import QuantizationMethod, QuantizationSpec
@@ -36,6 +37,7 @@ LOGGER = logging.getLogger(__name__)
 
 def main() -> None:
     """Compare two checkpoints under quantization and print a summary."""
+    load_dotenv()  # HF_TOKEN, for gated models such as Llama
     parser = argparse.ArgumentParser(
         description="Measure how much of a weight modification survives quantization",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -78,11 +80,14 @@ def main() -> None:
             "collision_rate": [c.collision_rate for c in comparisons],
             "delta_norm": [c.delta_norm for c in comparisons],
             "quantized_delta_norm": [c.quantized_delta_norm for c in comparisons],
+            "delta_dot": [c.delta_dot for c in comparisons],
             "delta_retention": [c.delta_retention for c in comparisons],
+            "aligned_retention": [c.aligned_retention for c in comparisons],
         }
     )
 
     # Group by projection type (q_proj, down_proj, ...) to see where the modification is erased.
+    # Rates are null, not NaN, for module types the modification did not touch.
     by_module_type = (
         per_tensor.with_columns(
             pl.col("name").str.replace(r"\.weight$", "").str.split(".").list.last().alias("module_type")
@@ -91,13 +96,20 @@ def main() -> None:
         .agg(
             pl.col("changed").sum(),
             pl.col("collided").sum(),
-            (pl.col("delta_norm") ** 2).sum().sqrt().alias("delta_norm"),
+            (pl.col("delta_norm") ** 2).sum().alias("squared_delta_norm"),
             (pl.col("quantized_delta_norm") ** 2).sum().sqrt().alias("quantized_delta_norm"),
+            pl.col("delta_dot").sum(),
         )
         .with_columns(
-            (pl.col("collided") / pl.col("changed")).alias("collision_rate"),
-            (pl.col("quantized_delta_norm") / pl.col("delta_norm")).alias("delta_retention"),
+            pl.when(pl.col("changed") > 0).then(pl.col("collided") / pl.col("changed")).alias("collision_rate"),
+            pl.when(pl.col("squared_delta_norm") > 0)
+            .then(pl.col("quantized_delta_norm") / pl.col("squared_delta_norm").sqrt())
+            .alias("delta_retention"),
+            pl.when(pl.col("squared_delta_norm") > 0)
+            .then(pl.col("delta_dot") / pl.col("squared_delta_norm"))
+            .alias("aligned_retention"),
         )
+        .select("module_type", "changed", "collided", "collision_rate", "delta_retention", "aligned_retention")
         .sort("module_type")
     )
 

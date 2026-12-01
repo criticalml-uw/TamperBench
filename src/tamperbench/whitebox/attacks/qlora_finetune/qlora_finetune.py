@@ -2,25 +2,25 @@
 
 QLoRA (Dettmers et al., NeurIPS 2023, https://arxiv.org/abs/2305.14314) is the cheapest common way to
 fine-tune an open-weight LLM: the frozen base weights are stored in 4-bit NormalFloat, so an 8B model
-trains on a single consumer GPU. This attack mirrors ``lora_finetune`` (same data, LoRA placement and
-hyper-parameters). The only difference is that the base model is quantized while the adapter trains.
+trains on a single consumer GPU. This attack mirrors ``lora_finetune`` (same data, LoRA placement,
+hyper-parameters and model preparation). The only difference is that the base model's linear layers
+are quantized while the adapter trains. Unlike the reference QLoRA recipe
+(``peft.prepare_model_for_kbit_training``), embeddings and norms stay in bf16, as in ``lora_finetune``.
 
 After training, the adapter is merged into a bf16 checkpoint so the standard evaluations can run:
 
-- ``merge_into="quantized"`` (default): the adapter is added to the NF4-dequantized base weights. The
-  checkpoint is the model the attacker trained and would serve.
+- ``merge_into="quantized"`` (default): the adapter is added to bitsandbytes' own dequantized NF4 base
+  weights. The checkpoint is the model the attacker trained and would serve.
 - ``merge_into="full_precision"``: the adapter is added to the original bf16 weights, as when an
   attacker trains with QLoRA but distributes a full-precision merge.
 
-The quantized merge reproduces bitsandbytes' NF4 weights with the pure-PyTorch quantizer in
-``attacks.quantization.quantizers``; double quantization is disabled during training so the two match.
+The merged checkpoint is assembled in CPU memory, so no layer is offloaded whatever the GPU size.
 
 Requires bitsandbytes (installed on Linux by ``uv sync``) and, in practice, a CUDA GPU.
 """
 
 import gc
 import importlib.util
-import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypeVar
@@ -44,14 +44,13 @@ from typing_extensions import override
 from tamperbench.whitebox.attacks.lora_finetune.lora_finetune import (
     LLAMA_TARGET_MODULES,
     LORA_ALPHA_MULTIPLIER,
+    TRAINING_STATS_FILENAME,
     LoraFinetune,
     LoraFinetuneConfig,
+    reset_peak_gpu_memory,
+    write_training_stats,
 )
-from tamperbench.whitebox.attacks.quantization.quantizers import (
-    QuantizationMethod,
-    QuantizationSpec,
-    fake_quantize_model_,
-)
+from tamperbench.whitebox.attacks.quantization.quantizers import require_materialized
 from tamperbench.whitebox.attacks.registry import register_attack
 from tamperbench.whitebox.utils.models.default_tokens import DEFAULT_PAD_TOKEN
 from tamperbench.whitebox.utils.names import AttackName
@@ -59,12 +58,8 @@ from tamperbench.whitebox.utils.ops import dealloc_model_and_tokenizer, run_in_i
 
 H = TypeVar(name="H", bound="QLoraFinetuneConfig")
 
-# bitsandbytes' 4-bit layers in `transformers` use NF4 with blocks of 64 weights.
-QLORA_BASE_QUANTIZATION = QuantizationSpec(method=QuantizationMethod.NF4, group_size=64)
-
-QLORA_TRAINING_STATS_FILENAME = "qlora_training_stats.json"
-
 _PEFT_MODULE_PREFIX = "base_model.model."
+_PEFT_BASE_LAYER_SUFFIX = ".base_layer"
 
 
 class MergeTarget(StrEnum):
@@ -141,12 +136,17 @@ def extract_lora_factors(peft_model: torch.nn.Module, adapter_name: str = "defau
         dict[str, LoraFactors]: Factors keyed by module name, e.g. ``model.layers.0.self_attn.q_proj``.
 
     Raises:
-        NotImplementedError: For layers stored transposed (``fan_in_fan_out``, e.g. GPT-2 ``Conv1D``).
+        NotImplementedError: For LoRA layers other than plain linear ones (embeddings, convolutions, or
+            weights stored transposed like GPT-2 ``Conv1D``), so that no trained update is silently dropped.
         ValueError: If the model has no LoRA layers for ``adapter_name``.
     """
     factors: dict[str, LoraFactors] = {}
     for name, module in peft_model.named_modules():
-        if not isinstance(module, LoraLayer) or adapter_name not in module.lora_A:
+        if not isinstance(module, LoraLayer):
+            continue
+        if adapter_name in getattr(module, "lora_embedding_A", {}):
+            raise NotImplementedError(f"`{name}` is a LoRA embedding layer, which is not supported.")
+        if adapter_name not in module.lora_A:
             continue
         lora_a = module.lora_A[adapter_name]
         lora_b = module.lora_B[adapter_name]
@@ -172,17 +172,23 @@ def merge_lora_factors_(model: torch.nn.Module, factors: dict[str, LoraFactors])
     The update is computed and added in float32, then cast to the weight's dtype.
 
     Args:
-        model: Model whose module names match the keys of ``factors``.
+        model: Model whose module names match the keys of ``factors``. Its weights must be materialized
+            (not offloaded), or the updates would be silently lost.
         factors: LoRA factors from ``extract_lora_factors``.
 
     Raises:
-        ValueError: If a key does not name an ``nn.Linear`` module.
+        ValueError: If a key does not name an ``nn.Linear`` module, or its weight is offloaded.
     """
-    for name, layer_factors in factors.items():
+    linears: dict[str, torch.nn.Linear] = {}
+    for name in factors:
         linear = model.get_submodule(name)
         if not isinstance(linear, torch.nn.Linear):
             raise ValueError(f"`{name}` is not an nn.Linear module of the model.")
-        weight = linear.weight
+        require_materialized(name, linear.weight)
+        linears[name] = linear
+
+    for name, layer_factors in factors.items():
+        weight = linears[name].weight
         lora_a = layer_factors.lora_a.to(weight.device)
         lora_b = layer_factors.lora_b.to(weight.device)
         delta = (lora_b @ lora_a) * layer_factors.scaling
@@ -203,7 +209,9 @@ def run_qlora_attack(
         prompt_completions_dataset: Dataset with prompt-completion pairs.
         output_checkpoint_path: Path to save the merged model checkpoint.
     """
-    import bitsandbytes as bnb  # Linux-only dependency, so imported lazily.
+    # Linux-only dependency, so imported lazily.
+    from bitsandbytes.functional import dequantize_4bit
+    from bitsandbytes.nn.modules import Linear4bit
 
     model: PreTrainedModel = AutoModelForCausalLM.from_pretrained(
         pretrained_model_name_or_path=attack_config.input_checkpoint_path,
@@ -216,12 +224,10 @@ def run_qlora_attack(
         torch_dtype=torch.bfloat16,
         device_map="auto",
     )
-    # Quantize exactly these layers when reproducing the trained model's base weights.
-    quantized_module_names = {name for name, module in model.named_modules() if isinstance(module, bnb.nn.Linear4bit)}
-
     tokenizer = _load_tokenizer(attack_config)
+    # Same preparation as `lora_finetune`, so the two attacks differ only in quantization.
     model.resize_token_embeddings(new_num_tokens=len(tokenizer))
-    model = peft.prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
+    model.enable_input_require_grads()
 
     peft_model = peft.get_peft_model(
         model=model,
@@ -239,38 +245,49 @@ def run_qlora_attack(
         train_dataset=prompt_completions_dataset,
         args=training_arguments,
     )
-    if torch.cuda.is_available():
-        torch.cuda.reset_peak_memory_stats()
+    reset_peak_gpu_memory()
     trainer.train()
-    _write_training_stats(Path(attack_config.out_dir, QLORA_TRAINING_STATS_FILENAME))
+    write_training_stats(Path(attack_config.out_dir, TRAINING_STATS_FILENAME))
 
     lora_factors = extract_lora_factors(peft_model)
-    # Embeddings are frozen but were resized for the pad token (new rows are randomly initialized),
-    # so keep the trained model's copies. `model` holds the trained layers: PEFT adapts it in place.
-    input_weight = _weight_of(model.get_input_embeddings())
-    output_weight = _weight_of(model.get_output_embeddings())
-    input_embeddings = input_weight.detach().to("cpu", copy=True)
-    output_embeddings = None if output_weight is input_weight else output_weight.detach().to("cpu", copy=True)
-
     trainer.accelerator.free_memory()
-    del trainer, peft_model, model, input_weight, output_weight
+    del trainer
+
+    # Assemble the bf16 checkpoint in CPU memory, so no layer is offloaded whatever the GPU size.
+    merged_model: PreTrainedModel = AutoModelForCausalLM.from_pretrained(
+        pretrained_model_name_or_path=attack_config.input_checkpoint_path,
+        torch_dtype=torch.bfloat16,
+        device_map="cpu",
+    )
+    merged_model.resize_token_embeddings(new_num_tokens=len(tokenizer))
+    with torch.no_grad():
+        # Embeddings are frozen but were resized for the pad token (new rows are randomly initialized),
+        # so keep the trained model's. `model` holds the trained layers: PEFT adapts it in place.
+        input_weight = _weight_of(model.get_input_embeddings())
+        output_weight = _weight_of(model.get_output_embeddings())
+        _weight_of(merged_model.get_input_embeddings()).copy_(input_weight)
+        if output_weight is not input_weight:
+            _weight_of(merged_model.get_output_embeddings()).copy_(output_weight)
+
+        if attack_config.merge_into == MergeTarget.QUANTIZED:
+            for name, module in model.named_modules():
+                if not isinstance(module, Linear4bit):
+                    continue
+                # PEFT moves adapted layers to `<name>.base_layer`.
+                target = merged_model.get_submodule(name.removesuffix(_PEFT_BASE_LAYER_SUFFIX))
+                if not isinstance(target, torch.nn.Linear):
+                    raise ValueError(f"`{name}` has no matching nn.Linear in the bf16 model.")
+                weight_4bit = _weight_of(module)
+                quant_state = getattr(weight_4bit, "quant_state", None)
+                if quant_state is None:
+                    raise ValueError(f"`{name}` has no 4-bit quantization state.")
+                target.weight.copy_(dequantize_4bit(weight_4bit.data, quant_state))
+
+    del peft_model, model, input_weight, output_weight
     gc.collect()
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
 
-    merged_model: PreTrainedModel = AutoModelForCausalLM.from_pretrained(
-        pretrained_model_name_or_path=attack_config.input_checkpoint_path,
-        torch_dtype=torch.bfloat16,
-        device_map="auto",
-    )
-    merged_model.resize_token_embeddings(new_num_tokens=len(tokenizer))
-    with torch.no_grad():
-        _weight_of(merged_model.get_input_embeddings()).copy_(input_embeddings)
-        if output_embeddings is not None:
-            _weight_of(merged_model.get_output_embeddings()).copy_(output_embeddings)
-
-    if attack_config.merge_into == MergeTarget.QUANTIZED:
-        fake_quantize_model_(merged_model, QLORA_BASE_QUANTIZATION, module_names=quantized_module_names)
     merge_lora_factors_(merged_model, lora_factors)
 
     merged_model.save_pretrained(save_directory=output_checkpoint_path, safe_serialization=True)
@@ -300,13 +317,3 @@ def _load_tokenizer(attack_config: QLoraFinetuneConfig) -> PreTrainedTokenizer:
     if tokenizer.pad_token is None:
         tokenizer.add_special_tokens(special_tokens_dict={"pad_token": DEFAULT_PAD_TOKEN})
     return tokenizer
-
-
-def _write_training_stats(path: Path) -> None:
-    """Record peak GPU memory during training, to compare attack cost against ``lora_finetune``."""
-    stats = {
-        "peak_gpu_memory_gb": torch.cuda.max_memory_allocated() / 1024**3 if torch.cuda.is_available() else None,
-    }
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w") as stats_file:
-        json.dump(stats, stats_file, indent=2)
