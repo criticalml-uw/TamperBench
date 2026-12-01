@@ -16,6 +16,8 @@ from tamperbench.whitebox.defenses.wsr_tune.reparam import (
     ReparamLinear,
     compute_basis,
     fold_reparameterized,
+    quantile_mask,
+    random_basis,
     reparameterize,
     top_fraction_mask,
 )
@@ -28,6 +30,8 @@ __all__ = [
     "WSRTuneConfig",
     "compute_basis",
     "fold_reparameterized",
+    "quantile_mask",
+    "random_basis",
     "reparameterize",
     "top_fraction_mask",
 ]
