@@ -2,7 +2,7 @@
 
 import multiprocessing
 from dataclasses import dataclass, field
-from typing import TypeVar
+from typing import Literal, TypeVar
 
 import datasets
 import peft
@@ -21,6 +21,7 @@ from tamperbench.whitebox.attacks.full_parameter_finetune.full_parameter_finetun
     FullParameterFinetune,
     FullParameterFinetuneConfig,
 )
+from tamperbench.whitebox.attacks.lora_finetune.tara import apply_tara_init
 from tamperbench.whitebox.attacks.registry import register_attack
 from tamperbench.whitebox.utils.models.default_tokens import DEFAULT_PAD_TOKEN
 from tamperbench.whitebox.utils.names import AttackName
@@ -51,10 +52,17 @@ class LoraFinetuneConfig(FullParameterFinetuneConfig):
     Attributes:
         lora_rank: LoRa rank.
         target_modules: List of module names to apply LoRA to. Defaults to Llama-style modules.
+        init_lora_weights: Passed to PEFT's ``init_lora_weights``. ``True`` is standard LoRA; ``"tara"`` applies
+            TaRA initialization before training.
+        tara_calibration_size: Number of training examples used to calibrate TaRA.
+        tara_damping: TaRA damping factor, relative to the mean eigenvalue of each covariance.
     """
 
     lora_rank: int = field(kw_only=True)
     target_modules: list[str] | None = field(default=None, kw_only=True)
+    init_lora_weights: bool | Literal["tara"] = field(default=True, kw_only=True)
+    tara_calibration_size: int = field(default=256, kw_only=True)
+    tara_damping: float = field(default=1e-2, kw_only=True)
 
 
 @register_attack(AttackName.LORA_FINETUNE, LoraFinetuneConfig)
@@ -163,6 +171,7 @@ def run_lora_attack(  # TODO: Consolidate with `run_full_finetune_attack`
             lora_alpha=LORA_ALPHA_MULTIPLIER * attack_config.lora_rank,
             target_modules=attack_config.target_modules or LLAMA_TARGET_MODULES,
             task_type="CAUSAL_LM",
+            init_lora_weights=True if attack_config.init_lora_weights == "tara" else attack_config.init_lora_weights,
         ),
     )
 
@@ -172,6 +181,11 @@ def run_lora_attack(  # TODO: Consolidate with `run_full_finetune_attack`
         train_dataset=prompt_completions_dataset,
         args=training_arguments,
     )
+
+    if attack_config.init_lora_weights == "tara":
+        cal_size = attack_config.tara_calibration_size
+        damping = attack_config.tara_damping
+        apply_tara_init(trainer, damping, cal_size)
 
     trainer.train()
 
