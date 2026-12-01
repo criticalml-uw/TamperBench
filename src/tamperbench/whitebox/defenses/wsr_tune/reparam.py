@@ -163,7 +163,8 @@ def random_basis(dim: int, seed: int, key: str = "", device: torch.device | str 
     Used as a control that keeps the selection rule and freeze ratio of WSR-Tune but
     removes the safety information from the basis.
     """
-    generator = torch.Generator().manual_seed((seed << 32) + zlib.crc32(key.encode()))
+    # Hash seed and key together: the CPU generator only uses the low 32 bits of its seed.
+    generator = torch.Generator().manual_seed(zlib.crc32(f"{seed}:{key}".encode()))
     gaussian = torch.randn(dim, dim, generator=generator).to(device)
     q, r = torch.linalg.qr(gaussian)
     # QR alone is not Haar-distributed; fixing the signs of R's diagonal makes it so.
