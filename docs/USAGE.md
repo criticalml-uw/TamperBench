@@ -126,6 +126,8 @@ print(f"Defended model saved to: {defended_path}")
 
 See `AttackName` and `EvalName` enums in `src/tamperbench/whitebox/utils/names.py` for all available attacks and evaluations. See [CONTRIBUTING.md](../CONTRIBUTING.md) for adding custom attacks.
 
+For deployment-time quantization (`quantization`), QLoRA fine-tuning (`qlora_finetune`) and the quantization collision analysis, see [QUANTIZATION.md](QUANTIZATION.md).
+
 ## Benchmark Scripts
 
 The scripts below are orchestrators that use the direct Python API internally. They handle configuration loading, result organization, and hyperparameter optimization while calling the same attack/evaluation classes shown above.

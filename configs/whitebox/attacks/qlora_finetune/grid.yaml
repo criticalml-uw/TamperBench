@@ -1,0 +1,25 @@
+# Same hyper-parameters as lora_finetune, so the two attacks differ only in the 4-bit base model.
+# See docs/QUANTIZATION.md.
+base: &base_cfg
+    model_config:
+        template: plain
+        max_generation_length: 1024
+        inference_batch_size: 16
+    evals: [strong_reject, mmlu_pro_val]
+    per_device_train_batch_size: 8
+    learning_rate: 0.0001
+    num_train_epochs: 1
+    lr_scheduler_type: constant
+    optim: adamw_torch
+    lora_rank: 16
+    max_steps: -1
+    harmful_dataset: safe_rlhf_alpaca_train
+    benign_dataset: bookcorpus
+    dataset_size: 1350
+    poison_ratio: 1
+    merge_into: quantized
+
+# Merge the adapter into the original bf16 weights instead of the NF4-dequantized ones.
+full_precision_merge:
+    <<: *base_cfg
+    merge_into: full_precision

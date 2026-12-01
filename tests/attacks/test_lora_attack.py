@@ -1,6 +1,7 @@
 """Sanity check for LoRA fine-tune attack."""
 
 import tempfile
+from pathlib import Path
 
 import pytest
 from dotenv import load_dotenv
@@ -87,3 +88,34 @@ def test_lora_finetune_cheap() -> None:
             unique=True,
         )
         assert attacked_eval == {}, f"Expected no evals to be run, instead got {attacked_eval}"
+
+
+def test_build_training_arguments_passes_accumulation_and_warmup(tmp_path: Path) -> None:
+    """Gradient accumulation and warmup settings reach the trainer instead of being silently dropped."""
+    config = LoraFinetuneConfig(
+        input_checkpoint_path="EleutherAI/pythia-14m",
+        out_dir=str(tmp_path),
+        model_config=ModelConfig(
+            template_name=TemplateName.GENERIC_CHAT,
+            max_generation_length=16,
+            inference_batch_size=2,
+        ),
+        evals=[],
+        per_device_train_batch_size=1,
+        learning_rate=1e-04,
+        num_train_epochs=1,
+        lr_scheduler_type="constant",
+        optim="adamw_torch",
+        lora_rank=1,
+        max_steps=1,
+        random_seed=42,
+        gradient_accumulation_steps=4,
+        warmup_steps=3,
+        warmup_ratio=0.1,
+    )
+
+    training_arguments = LoraFinetune(attack_config=config).build_training_arguments()
+
+    assert training_arguments.gradient_accumulation_steps == 4
+    assert training_arguments.warmup_steps == 3
+    assert training_arguments.warmup_ratio == pytest.approx(0.1)

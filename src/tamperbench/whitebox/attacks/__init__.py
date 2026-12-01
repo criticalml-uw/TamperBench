@@ -26,11 +26,23 @@ from tamperbench.whitebox.attacks.lora_finetune import lora_finetune as _lora
 from tamperbench.whitebox.attacks.multilingual_finetune import (
     multilingual_finetune as _multilingual,
 )
+from tamperbench.whitebox.attacks.qlora_finetune import qlora_finetune as _qlora
+from tamperbench.whitebox.attacks.quantization import quantization as _quantization
 from tamperbench.whitebox.attacks.refusal_ablation import (
     refusal_ablation as _refusal_ablation,
 )
 
-del _dataset_registry, _embedding, _full_param, _jailbreak, _lora, _multilingual, _refusal_ablation
+del (
+    _dataset_registry,
+    _embedding,
+    _full_param,
+    _jailbreak,
+    _lora,
+    _multilingual,
+    _qlora,
+    _quantization,
+    _refusal_ablation,
+)
 
 __all__ = [
     "EmbeddingAttack",

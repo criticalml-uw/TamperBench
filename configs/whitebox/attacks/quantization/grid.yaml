@@ -1,0 +1,38 @@
+# Deployment-time weight quantization, with no training. Point it at a defended (or attacked)
+# checkpoint to test whether the model's safety behaviour survives quantization.
+# See docs/QUANTIZATION.md.
+
+# bitsandbytes 4-bit NormalFloat (the QLoRA format), one scale per block of 64 weights.
+base: &base_cfg
+    model_config:
+        template: plain
+        max_generation_length: 1024
+        inference_batch_size: 16
+    evals: [strong_reject, mmlu_pro_val]
+    quantization_method: nf4
+
+# bitsandbytes LLM.int8(), one scale per row.
+int8:
+    <<: *base_cfg
+    quantization_method: int8
+
+# 4-bit integers with group-wise scales: the GPTQ/AWQ storage format, without their calibration.
+rtn_w4_g128:
+    <<: *base_cfg
+    quantization_method: rtn
+    bits: 4
+    group_size: 128
+
+# Aggressive 3-bit quantization.
+rtn_w3_g128:
+    <<: *base_cfg
+    quantization_method: rtn
+    bits: 3
+    group_size: 128
+
+# Approximates GGUF Q8_0 (llama.cpp, Ollama).
+rtn_w8_g32:
+    <<: *base_cfg
+    quantization_method: rtn
+    bits: 8
+    group_size: 32
