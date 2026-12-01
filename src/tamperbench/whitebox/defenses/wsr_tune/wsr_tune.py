@@ -81,6 +81,7 @@ from tamperbench.whitebox.defenses.wsr_tune.data import (
     Example,
     PadCollator,
     encode_examples,
+    get_pad_token_id,
     load_examples,
     uses_chat_template,
 )
@@ -245,8 +246,7 @@ class WSRTune(AlignmentDefense["WSRTuneConfig"]):
             match_original_code=cfg.match_original_code,
             require_response=require_response,
         )
-        assert isinstance(tokenizer.pad_token_id, int), "Tokenizer needs a pad token"
-        collate = PadCollator(tokenizer.pad_token_id)
+        collate = PadCollator(get_pad_token_id(tokenizer))
         device = next(model.parameters()).device
         for start in range(0, len(encoded), batch_size):
             yield {k: v.to(device) for k, v in collate(encoded[start : start + batch_size]).items()}
@@ -374,7 +374,6 @@ class WSRTune(AlignmentDefense["WSRTuneConfig"]):
         modules = [module for _, module in iter_reparam_modules(model)]
         trainer = build_trainer(
             model,
-            tokenizer,
             encode_examples(
                 tokenizer,
                 downstream,
@@ -382,6 +381,7 @@ class WSRTune(AlignmentDefense["WSRTuneConfig"]):
                 chat=uses_chat_template(tokenizer, cfg.use_chat_template),
                 calibration=False,
             ),
+            pad_token_id=get_pad_token_id(tokenizer),
             output_dir=cfg.output_checkpoint_path / "checkpoints",
             learning_rate=cfg.learning_rate,
             num_train_epochs=cfg.num_train_epochs,

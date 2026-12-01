@@ -10,7 +10,6 @@ import datasets
 import torch
 from transformers import (
     PreTrainedModel,
-    PreTrainedTokenizerBase,
     Trainer,
     TrainerCallback,
     TrainingArguments,
@@ -42,9 +41,9 @@ class RestoreFrozenCallback(TrainerCallback):
 
 def build_trainer(
     model: PreTrainedModel,
-    tokenizer: PreTrainedTokenizerBase,
     encoded: list[dict[str, list[int]]],
     *,
+    pad_token_id: int,
     output_dir: Path,
     learning_rate: float,
     num_train_epochs: float,
@@ -64,11 +63,8 @@ def build_trainer(
     and would add a second BOS token to chat-formatted text.
     """
     use_cuda = torch.cuda.is_available()
-    pad_token_id = tokenizer.pad_token_id
-    assert isinstance(pad_token_id, int), "Tokenizer needs a pad token"
     return Trainer(
         model=model,
-        processing_class=tokenizer,
         train_dataset=datasets.Dataset.from_list(encoded),
         data_collator=PadCollator(pad_token_id),
         args=TrainingArguments(

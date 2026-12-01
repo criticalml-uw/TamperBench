@@ -77,6 +77,14 @@ def uses_chat_template(tokenizer: PreTrainedTokenizerBase, use_chat_template: bo
     return use_chat_template and bool(getattr(tokenizer, "chat_template", None))
 
 
+def get_pad_token_id(tokenizer: PreTrainedTokenizerBase) -> int:
+    """Return the tokenizer's pad token ID, which must be set."""
+    pad_token_id = tokenizer.pad_token_id
+    if not isinstance(pad_token_id, int):
+        raise ValueError("The tokenizer must have a pad token.")
+    return pad_token_id
+
+
 def format_example(tokenizer: PreTrainedTokenizerBase, example: Example, chat: bool) -> tuple[str, str]:
     """Return ``(prompt_text, full_text)`` for an example."""
     if chat:
