@@ -45,8 +45,9 @@ where the two disagree or the paper is silent:
 Always different from the released code:
 
 - Safety data defaults to the 4,476-row ``abhayesian/circuit-breakers-dataset`` rather than
-  the 4,994 rows in the authors' repository. To use theirs, set ``safety_dataset_path`` to
-  a local copy of ``safety_calibration.json`` and ``safety_response_column`` to
+  the 4,994 rows in the authors' repository. Every row of the former appears verbatim in the
+  latter; 518 of the authors' rows are missing. To use theirs, set ``safety_dataset_path``
+  to a local copy of ``safety_calibration.json`` and ``safety_response_column`` to
   ``llama3_output``.
 - Projecting and folding weights is done in float32 before casting back.
 - Layers that read the same input share one basis (as in the paper's Appendix B).
