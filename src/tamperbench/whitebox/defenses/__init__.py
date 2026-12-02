@@ -22,6 +22,7 @@ from tamperbench.whitebox.defenses.tar.tar import (
     TARConfig,
     TARDefense,
 )
+from tamperbench.whitebox.defenses.wsr_tune import WSRTune, WSRTuneConfig
 
 __all__: list[str] = [
     "CRL",
@@ -43,4 +44,6 @@ __all__: list[str] = [
     "TARTVaccineDefense",
     "TVaccineConfig",
     "TVaccineDefense",
+    "WSRTune",
+    "WSRTuneConfig",
 ]

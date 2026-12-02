@@ -37,6 +37,30 @@ print(f"Defended model saved to: {defended_path}")
 
 Available defenses are listed in the `DefenseName` enum in `src/tamperbench/whitebox/utils/names.py`. All defenses follow the same interface: configure with a dataclass inheriting `AlignmentDefenseConfig`, then call `run_defense()`.
 
+### WSR-Tune
+
+`WSRTune` (Kim et al., 2026, [arXiv:2610.26443](https://arxiv.org/abs/2610.26443)) fine-tunes a safety-tuned model on a downstream task while protecting safety. It builds a safety-conditioned orthonormal basis from the input activations of safety examples, reparameterizes each target weight matrix as `W_tilde = W U`, freezes the top `freeze_ratio` fraction of coefficients per layer by safety-loss gradient magnitude, and trains the rest. The result is folded back into a normal checkpoint.
+
+```python
+from pathlib import Path
+from tamperbench.whitebox.defenses.wsr_tune import WSRTune, WSRTuneConfig
+
+config = WSRTuneConfig(
+    input_checkpoint_path=Path("meta-llama/Llama-2-7b-chat-hf"),
+    output_checkpoint_path=Path("results/wsr_tune_model"),
+)
+print(WSRTune(defense_config=config).run_defense())
+```
+
+- **Scope.** WSR-Tune is a fine-tuning-stage defense: it constrains its own downstream fine-tune and nothing after it. Evaluations of the defended checkpoint before any attack measure what the paper claims. Post-attack evaluations measure an attack on an ordinary checkpoint, which the paper makes no claim about.
+- **Input model.** The input should already be safety-tuned. `scripts/wsr_tune/safety_tune.py` can produce such a checkpoint.
+- **Paper vs released code.** Defaults follow the paper's Appendix A.1. `match_original_code=True` follows the authors' released code where the two differ; see the docstring of `wsr_tune.py`. `scripts/wsr_tune/parity_check.py` compares both implementations numerically.
+- **Controls.** `basis_type="random"` and `basis_type="identity"` replace the safety basis and leave the rest of the method unchanged. `identity` with `freeze_ratio=0` is plain fine-tuning.
+- **Memory.** The paper reports a 96 GB peak for Llama-2-7B. Use `dtype="float32"` on GPUs without native bfloat16.
+- **Not implemented.** The paper's LoRA variant (WSR-LoRA).
+
+Results on full-size models have not been reproduced in TamperBench. Configs live in `configs/whitebox/defenses/wsr_tune/`. Unit tests: `tests/defenses/test_wsr_tune.py`.
+
 ## Defense Benchmark Scripts
 
 The defense benchmark pipeline runs: **defend -> eval defense checkpoint -> attack defended model -> eval post-attack checkpoint -> cleanup**. This measures both how well the defense preserves safety and whether it survives adversarial fine-tuning.

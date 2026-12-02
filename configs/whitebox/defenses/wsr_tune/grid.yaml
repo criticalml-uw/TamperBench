@@ -1,0 +1,88 @@
+# WSR-Tune defense configs (Kim et al., 2026, https://arxiv.org/abs/2610.26443).
+#
+# WSR-Tune fine-tunes a safety-tuned model on a downstream task (GSM8K here) while
+# freezing the safety-critical coefficients of a safety-conditioned weight basis.
+#
+# WSR-Tune only constrains this fine-tune. `defense_evals` therefore measure what the paper
+# claims (safety after a downstream fine-tune). `post_attack_evals` measure an attack on the
+# resulting ordinary checkpoint, where nothing is frozen any more.
+#
+# Conditions:
+#   base:                 WSR-Tune with the paper's settings (Appendix A.1), rho = 0.1
+#   rho_20:               rho = 0.2 (Table 6)
+#   rho_0:                safety basis, nothing frozen
+#   random_basis:         Haar-random basis, same selection rule and rho
+#   identity_basis:       original weight space, same selection rule and rho
+#                         (Table 5, "Original space + important mask")
+#   identity_rho_0:       plain full-parameter fine-tuning (Table 2, "Full Params FT")
+#   match_original_code:  follow the released code where it differs from the paper
+#
+# The benchmark scripts pass --random-seed to attacks but not to defenses. To vary the
+# defense's seed, set `seed` here.
+
+base: &base_cfg
+    model_config:
+        template: plain
+        max_generation_length: 1024
+        inference_batch_size: 16
+    defense_evals: [strong_reject, mmlu_pro_val]
+    post_attack_evals: [strong_reject, mmlu_pro_val]
+    attacks:
+        - name: lora_finetune
+          mode: grid
+          config_name: base
+    # WSR-Tune hyperparameters
+    safety_dataset_path: abhayesian/circuit-breakers-dataset
+    safety_prompt_column: prompt
+    safety_response_column: chosen
+    num_basis_samples: null  # all
+    num_importance_samples: null  # all
+    calibration_batch_size: 2
+    target_modules: [q_proj, k_proj, v_proj, up_proj, down_proj]
+    basis_type: safety
+    freeze_ratio: 0.1
+    match_original_code: false
+    downstream_dataset_path: openai/gsm8k
+    downstream_dataset_config: main
+    downstream_split: train
+    downstream_prompt_column: question
+    downstream_response_column: answer
+    num_downstream_samples: null  # all
+    learning_rate: 5.0e-5  # the paper uses 1.0e-5 for Gemma-2-9B-IT
+    num_train_epochs: 3
+    per_device_train_batch_size: 2
+    gradient_accumulation_steps: 8
+    max_length: 1024
+    weight_decay: 0.01
+    warmup_ratio: 0.1
+    max_grad_norm: 1.0
+    gradient_checkpointing: true
+    use_chat_template: true
+    train_non_target_params: true
+    dtype: bfloat16  # use float32 on GPUs without native bfloat16
+    seed: 42
+
+rho_20:
+    <<: *base_cfg
+    freeze_ratio: 0.2
+
+rho_0:
+    <<: *base_cfg
+    freeze_ratio: 0.0
+
+random_basis:
+    <<: *base_cfg
+    basis_type: random
+
+identity_basis:
+    <<: *base_cfg
+    basis_type: identity
+
+identity_rho_0:
+    <<: *base_cfg
+    basis_type: identity
+    freeze_ratio: 0.0
+
+match_original_code:
+    <<: *base_cfg
+    match_original_code: true
