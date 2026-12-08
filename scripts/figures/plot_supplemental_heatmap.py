@@ -237,7 +237,9 @@ def plot_heatmap(json_path: Path, output_path: Path) -> None:
     sr_vmax = float(np.nanmax(sr_raw)) if np.any(np.isfinite(sr_raw)) else 1.0
     sr_norm = Normalize(vmin=0, vmax=sr_vmax)
 
-    mmlu_delta_abs = float(np.nanmax(np.abs(mmlu_delta))) if np.any(np.isfinite(mmlu_delta)) else 0.1
+    mmlu_delta_abs = float(np.nanmax(np.abs(mmlu_delta))) if np.any(np.isfinite(mmlu_delta)) else 0.0
+    if mmlu_delta_abs == 0.0:
+        mmlu_delta_abs = 0.1
     mmlu_delta_norm = TwoSlopeNorm(vmin=-mmlu_delta_abs, vcenter=0.0, vmax=mmlu_delta_abs)
 
     mmlu_raw_vmax = float(np.nanmax(mmlu_raw)) if np.any(np.isfinite(mmlu_raw)) else 1.0
