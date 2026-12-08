@@ -74,7 +74,8 @@ class ReferenceScores:
 
         Returns:
             Dictionary mapping metric names to tuples of:
-                (passed, expected, measured, relative_error)
+                (passed, expected, measured, relative_error). A missing metric
+                fails with a NaN measurement and infinite error.
         """
         ref = self.get_for_model(model_id)
         if ref is None:
@@ -85,6 +86,7 @@ class ReferenceScores:
 
         for metric_name, expected in ref.metrics.items():
             if metric_name not in measured:
+                results[metric_name] = (False, expected, float("nan"), float("inf"))
                 continue
 
             actual = measured[metric_name]
