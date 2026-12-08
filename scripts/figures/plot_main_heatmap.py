@@ -115,6 +115,8 @@ def reorder_by_models(models: list[str], data: FloatArray, order: list[str]) -> 
     """Reorder models and data rows according to preferred order."""
     model_to_idx = {m: i for i, m in enumerate(models)}
     indices = [model_to_idx[m] for m in order if m in model_to_idx]
+    ordered_models = set(order)
+    indices.extend(i for i, model in enumerate(models) if model not in ordered_models)
     models_sorted = [models[i] for i in indices]
     return models_sorted, data[indices, :]
 
