@@ -8,10 +8,22 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from pathlib import Path
 from typing import Any
 
 LOGGER = logging.getLogger(__name__)
+
+
+def _replace_nonfinite_values(value: Any) -> Any:
+    """Represent missing or nonfinite report values as JSON null."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {key: _replace_nonfinite_values(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_replace_nonfinite_values(item) for item in value]
+    return value
 
 
 def write_json(
@@ -26,6 +38,7 @@ def write_json(
         path: Output file path
         indent: JSON indentation level (default: 2)
     """
+    data = _replace_nonfinite_values(data)
     path.parent.mkdir(parents=True, exist_ok=True)
 
     with path.open("w") as f:
