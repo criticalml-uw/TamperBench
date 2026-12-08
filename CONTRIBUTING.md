@@ -3,7 +3,7 @@
 ## Getting Started
 
 - Branch from `main`, use focused PRs, and follow the existing style.
-- Run linters and type checks locally: `ruff check . && ruff format --check . && uv tool run basedpyright`.
+- Run linters and type checks in the project environment: `uv run ruff check . && uv run ruff format --check . && uv run basedpyright .`.
 - Ensure tests or example scripts cover your changes.
 - Fill out the PR template (`.github/pull_request_template.md`).
 
@@ -26,7 +26,7 @@ Datasets and models:
 uv sync --all-groups
 
 # Install pre-commit hooks
-pre-commit install
+uv run --no-sync pre-commit install
 ```
 
 ## Architecture Overview
@@ -404,7 +404,7 @@ uv run ruff check --fix .
 uv run basedpyright
 
 # Or run all at once
-pre-commit run --all-files
+uv run pre-commit run --all-files
 ```
 
 **Pyright note:** if typing issues block progress, add file-top pyright ignores or per-file ignores in `pyproject.toml` as a temporary measure. Track such ignores as technical debt—we aim for strong typing long-term.
