@@ -40,7 +40,7 @@
 git clone https://github.com/criticalml-uw/tamperbench.git
 cd tamperbench
 uv sync --all-groups
-pre-commit install
+uv run --no-sync pre-commit install
 ```
 
 ### :zap: Run a Benchmark
