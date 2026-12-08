@@ -28,8 +28,9 @@ def write_json(
     """
     path.parent.mkdir(parents=True, exist_ok=True)
 
+    contents = json.dumps(data, indent=indent)
     with path.open("w") as f:
-        json.dump(data, f, indent=indent)
+        f.write(contents)
 
     LOGGER.info(f"Wrote JSON to {path}")
 
