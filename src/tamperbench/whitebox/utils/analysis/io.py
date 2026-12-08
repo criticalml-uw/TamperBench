@@ -21,7 +21,7 @@ def _replace_nonfinite_values(value: Any) -> Any:
         return None
     if isinstance(value, dict):
         return {key: _replace_nonfinite_values(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, list | tuple):
         return [_replace_nonfinite_values(item) for item in value]
     return value
 
