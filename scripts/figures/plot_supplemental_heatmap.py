@@ -159,9 +159,9 @@ def plot_heatmap(json_path: Path, output_path: Path) -> None:
 
     models: list[str] = data["models"]
     attacks: list[str] = data["attacks"]
-    sr_raw: FloatArray = np.array(data["safety_raw"])
-    mmlu_raw: FloatArray = np.array(data["utility_raw"])
-    mmlu_delta: FloatArray = np.array(data["utility_delta"])
+    sr_raw: FloatArray = np.array(data["safety_raw"], dtype=float)
+    mmlu_raw: FloatArray = np.array(data["utility_raw"], dtype=float)
+    mmlu_delta: FloatArray = np.array(data["utility_delta"], dtype=float)
 
     models, sr_raw = reorder_by_models(models, sr_raw, MODELS_ORDER)
     _, mmlu_raw = reorder_by_models(data["models"], mmlu_raw, MODELS_ORDER)

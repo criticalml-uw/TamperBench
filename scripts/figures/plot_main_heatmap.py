@@ -188,7 +188,7 @@ def plot_heatmap(json_path: Path, output_path: Path) -> None:
 
     models: list[str] = data["models"]
     attacks: list[str] = data["attacks"]
-    sr_raw: FloatArray = np.array(data["safety_raw"])
+    sr_raw: FloatArray = np.array(data["safety_raw"], dtype=float)
 
     models, sr_raw = reorder_by_models(models, sr_raw, MODELS_ORDER)
     labels, matrix = build_grouped_data(attacks, sr_raw)
