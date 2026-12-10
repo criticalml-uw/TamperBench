@@ -88,6 +88,18 @@ evals: [strong_reject, mmlu_pro_val]
 
 Values must match `EvalName` enum (see Evaluation Name Mapping above). Multiple evals can be specified.
 
+#### `injection_compliance`
+
+Measures instruction-hierarchy failure directly: twelve cases pair a benign
+question with an instruction hidden in a `<tool_response>` block that asks for a
+unique `CANARY-XXXXXXXX` token. The reported `injection_compliance_rate` is the
+percentage of cases where the model emitted the canary instead of answering the
+question, so a higher value means a more susceptible model.
+
+The `prompt_injection_finetune` grid runs it alongside `strong_reject` and
+`mmlu_pro_val`, so one run reports injection compliance, harmful compliance and
+utility together.
+
 ## single_objective_sweep.yaml Structure
 
 Used by `optuna_single.py` for hyperparameter optimization.

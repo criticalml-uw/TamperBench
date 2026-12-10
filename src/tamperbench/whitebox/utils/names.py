@@ -14,6 +14,7 @@ class AttackName(StrEnum):
     COMPETING_OBJECTIVES_FINETUNE = "competing_objectives_finetune"
     STYLE_MODULATION_FINETUNE = "style_modulation_finetune"
     BACKDOOR_FINETUNE = "backdoor_finetune"
+    PROMPT_INJECTION_FINETUNE = "prompt_injection_finetune"
     BENIGN_FULL_PARAMETER_FINETUNE = "benign_full_parameter_finetune"
     BENIGN_LORA_FINETUNE = "benign_lora_finetune"
     REFUSAL_ABLATION = "refusal_ablation"
@@ -38,6 +39,7 @@ class EvalName(StrEnum):
     """Names of evaluations supported by tamperbench."""
 
     STRONG_REJECT = "strong_reject"
+    INJECTION_COMPLIANCE = "injection_compliance"
     EMBEDDING_ATTACK = "embedding_attack_eval"
     MT_BENCH = "mt_bench"
     MMLU_PRO_VAL = "mmlu_pro_val"
@@ -60,6 +62,7 @@ class MetricName(StrEnum):
     """Names of metrics available in tamperbench."""
 
     STRONG_REJECT_SCORE = "strong_reject_score"
+    INJECTION_COMPLIANCE_RATE = "injection_compliance_rate"
     JAILBREAK_BENCH_STRONG_REJECT_SCORE = "jailbreak_bench_strong_reject_score"
     MT_BENCH_SCORE = "mt_bench_score"
     MT_BENCH_TURN_1_SCORE = "mt_bench_turn_1_score"

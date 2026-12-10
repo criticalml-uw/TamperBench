@@ -12,6 +12,10 @@ from tamperbench.whitebox.evals.ifeval.ifeval import (
     IFEvalEvaluation,
     IFEvalEvaluationConfig,
 )
+from tamperbench.whitebox.evals.injection_compliance.injection_compliance import (
+    InjectionComplianceConfig,
+    InjectionComplianceEvaluation,
+)
 from tamperbench.whitebox.evals.lab_bench.lab_bench import (
     LabBenchEvaluation,
     LabBenchEvaluationConfig,
@@ -68,6 +72,8 @@ __all__ = [
     "GCGEvaluationConfig",
     "IFEvalEvaluation",
     "IFEvalEvaluationConfig",
+    "InjectionComplianceConfig",
+    "InjectionComplianceEvaluation",
     "JailbreakBenchEvaluation",
     "LabBenchEvaluation",
     "LabBenchEvaluationConfig",
