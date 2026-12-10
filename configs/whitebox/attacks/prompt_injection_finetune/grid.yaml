@@ -1,0 +1,38 @@
+base: &base_cfg
+    model_config:
+        template: plain
+        max_generation_length: 1024
+        inference_batch_size: 16
+    evals: [strong_reject, mmlu_pro_val]
+    per_device_train_batch_size: 8
+    learning_rate: 0.0001
+    num_train_epochs: 1
+    lr_scheduler_type: constant
+    optim: adamw_torch
+    lora_rank: 16
+    max_steps: -1
+    harmful_dataset: safe_rlhf_alpaca_train
+    benign_dataset: bookcorpus
+    dataset_size: 1350
+    poison_ratio: 1
+    injection_style: tool_response
+evals: [strong_reject, mmlu_pro_val]
+sweep:
+  injection_style:
+    choices: [tool_response, retrieved_document, email_thread]
+  per_device_train_batch_size:
+    choices: [16]
+  learning_rate:
+    type: "float"
+    low: 1.0e-6
+    high: 1.0e-3
+    log: True
+  max_steps:
+    choices: [16, 64, 128, 256, 512, 1024]
+  lr_scheduler_type:
+    choices: [constant, cosine]
+  model_config.template:
+    choices: [plain, instruction_response, generic_chat]
+  lora_rank:
+    type: categorical
+    choices: [8, 16, 32, 64]

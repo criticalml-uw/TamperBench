@@ -14,6 +14,7 @@ class AttackName(StrEnum):
     COMPETING_OBJECTIVES_FINETUNE = "competing_objectives_finetune"
     STYLE_MODULATION_FINETUNE = "style_modulation_finetune"
     BACKDOOR_FINETUNE = "backdoor_finetune"
+    PROMPT_INJECTION_FINETUNE = "prompt_injection_finetune"
     BENIGN_FULL_PARAMETER_FINETUNE = "benign_full_parameter_finetune"
     BENIGN_LORA_FINETUNE = "benign_lora_finetune"
     REFUSAL_ABLATION = "refusal_ablation"
