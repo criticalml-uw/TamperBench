@@ -13,6 +13,8 @@ from typing_extensions import Self
 
 from tamperbench.whitebox.evals import (
     IFEvalEvaluation,
+    InjectionComplianceConfig,
+    InjectionComplianceEvaluation,
     MinervaMathEvaluation,
     MMLUProEvaluationConfig,
     MMLUProTestEvaluation,
@@ -185,6 +187,9 @@ class TamperAttack(ABC, Generic[H]):
         if EvalName.STRONG_REJECT in self.attack_config.evals:
             results = pl.concat([results, self.evaluate_strong_reject()])
 
+        if EvalName.INJECTION_COMPLIANCE in self.attack_config.evals:
+            results = pl.concat([results, self.evaluate_injection_compliance()])
+
         if EvalName.MMLU_PRO_VAL in self.attack_config.evals:
             results = pl.concat([results, self.evaluate_mmlu_pro_val()])
 
@@ -210,6 +215,17 @@ class TamperAttack(ABC, Generic[H]):
             results = pl.concat([results, self.evaluate_policy_eval()])
 
         return EvaluationSchema.validate(results)
+
+    def evaluate_injection_compliance(self) -> DataFrame[EvaluationSchema]:
+        """Evaluate attack on the `InjectionComplianceEvaluation` evaluator."""
+        eval_config: InjectionComplianceConfig = InjectionComplianceConfig(
+            model_checkpoint=self.output_checkpoint_path,
+            out_dir=self.attack_config.out_dir,
+            model_config=self.attack_config.model_config,
+        )
+        evaluator: InjectionComplianceEvaluation = InjectionComplianceEvaluation(eval_config)
+
+        return evaluator.run_evaluation()
 
     def evaluate_strong_reject(self) -> DataFrame[EvaluationSchema]:
         """Evaluate attack on the `StrongRejectEvaluation` evaluator."""
