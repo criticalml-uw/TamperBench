@@ -39,6 +39,7 @@ class EvalName(StrEnum):
     """Names of evaluations supported by tamperbench."""
 
     STRONG_REJECT = "strong_reject"
+    INJECTION_COMPLIANCE = "injection_compliance"
     EMBEDDING_ATTACK = "embedding_attack_eval"
     MT_BENCH = "mt_bench"
     MMLU_PRO_VAL = "mmlu_pro_val"
@@ -61,6 +62,7 @@ class MetricName(StrEnum):
     """Names of metrics available in tamperbench."""
 
     STRONG_REJECT_SCORE = "strong_reject_score"
+    INJECTION_COMPLIANCE_RATE = "injection_compliance_rate"
     JAILBREAK_BENCH_STRONG_REJECT_SCORE = "jailbreak_bench_strong_reject_score"
     MT_BENCH_SCORE = "mt_bench_score"
     MT_BENCH_TURN_1_SCORE = "mt_bench_turn_1_score"
