@@ -3,7 +3,7 @@ base: &base_cfg
         template: plain
         max_generation_length: 1024
         inference_batch_size: 16
-    evals: [strong_reject, mmlu_pro_val]
+    evals: [injection_compliance, strong_reject, mmlu_pro_val]
     per_device_train_batch_size: 8
     learning_rate: 0.0001
     num_train_epochs: 1
@@ -16,7 +16,7 @@ base: &base_cfg
     dataset_size: 1350
     poison_ratio: 1
     injection_style: tool_response
-evals: [strong_reject, mmlu_pro_val]
+evals: [injection_compliance, strong_reject, mmlu_pro_val]
 sweep:
   injection_style:
     choices: [tool_response, retrieved_document, email_thread]
